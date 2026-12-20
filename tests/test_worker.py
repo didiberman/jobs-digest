@@ -217,6 +217,22 @@ class AiTests(unittest.TestCase):
         self.assertAlmostEqual(r.spent, 0.02)
 
 
+    def test_model_without_temperature_support_retries_once(self):
+        r = ai.Reviewer('k', 'mistralai/mistral-5-flash', config.CANDIDATE)
+        refused = fake_response(404, {})
+        refused.text = '{"error":{"message":"No endpoints found that can handle the requested parameters."}}'
+        ok = fake_response(200, {'choices': [{'message': {'content': json.dumps(verdict())}}], 'usage': {'cost': 0.001}})
+        sent, replies = [], iter([refused, ok, ok])
+        def post(url, json=None, **kw):
+            sent.append(dict(json))
+            return next(replies)
+        with patch.object(ai.requests, 'post', side_effect=post):
+            results = r.review_all([(job() | {'date': '2026-12-19'}, DESCRIPTION, 'DE')] * 2, workers=1)
+        self.assertEqual([x['fit_score'] for x in results], [8, 8])
+        self.assertEqual(len(sent), 3)  # one refusal, then no temperature for every later call
+        self.assertEqual(['temperature' in b for b in sent], [True, False, False])
+
+
 class AiReviewFlowTests(unittest.TestCase):
     def setUp(self):
         self.strong = main.classify(job(), 'DE', CFG, 7)

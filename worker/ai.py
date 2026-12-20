@@ -46,8 +46,9 @@ ENUMS = {
 ENUM_HELP = {
     'ad_language': 'Language the ad itself is written in',
     'fully_remote': 'Can the job be done fully remotely? "yes" allows only occasional offsites (a few times a year). '
-                    '"no" for hybrid, any regular office days, or regular travel (e.g. 20%+ of the time or monthly client visits). '
-                    '"unclear" if the ad does not say.',
+                    '"no" only when the ad requires hybrid work, regular office days or regular travel '
+                    '(e.g. 20%+ of the time or monthly client visits). "unclear" if the ad does not say, or offers remote '
+                    'as one option ("hybrid and remote model", "remote possible") without saying fully remote is allowed.',
     'country_ok': 'Can the job be done while living in one of the target countries?',
     'other_language': 'Is fluency needed in a language the candidate does not speak fluently, per the profile?',
     'clearance': 'Government security clearance (e.g. SC, DV, TS/SCI, Sicherheitsüberprüfung). Basic pre-employment '
@@ -84,6 +85,7 @@ class Reviewer:
         self.spent = 0.0
         self.calls = 0
         self.exhausted = False
+        self.temperature = 0  # dropped if the model's providers don't accept it (e.g. some Mistral models)
         self._lock = threading.Lock()
 
     def _charge(self, usage):
@@ -112,11 +114,17 @@ class Reviewer:
             'provider': {'require_parameters': True},
             'reasoning': {'effort': self.effort} if self.effort != 'none' else {'enabled': False},
             'max_tokens': 4000,
-            'temperature': 0,
             'usage': {'include': True},
         }
-        response = requests.post(URL, json=body, timeout=self.timeout, headers={
-            'Authorization': f'Bearer {self.api_key}', 'X-Title': 'jobs-digest'})
+        if self.temperature is not None:
+            body['temperature'] = self.temperature
+        response = self._post(body)
+        if response.status_code == 404 and 'temperature' in body and 'no endpoints' in response.text.lower():
+            # require_parameters makes OpenRouter refuse models that can't take every option; temperature is the optional one.
+            LOG.info('%s does not accept temperature; retrying without it', self.model)
+            self.temperature = None
+            del body['temperature']
+            response = self._post(body)
         if response.status_code == 402:
             self.exhausted = True
             raise CreditsExhausted()
@@ -124,6 +132,10 @@ class Reviewer:
         data = response.json()
         self._charge(data.get('usage') or {})
         return parse(data['choices'][0]['message'].get('content') or '')
+
+    def _post(self, body):
+        return requests.post(URL, json=body, timeout=self.timeout, headers={
+            'Authorization': f'Bearer {self.api_key}', 'X-Title': 'jobs-digest'})
 
     def review_all(self, items, workers=6):
         """items: list of (job, description, countries). Returns verdict or Exception per item."""
