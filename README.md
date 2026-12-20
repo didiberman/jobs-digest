@@ -32,8 +32,8 @@ flowchart LR
 
 A run goes through four steps, each narrowing the ads down further:
 
-1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. If a run is cut short, whatever it collected is still used.
-2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. Ads the job board marks hybrid or on-site, ads limited to countries you aren't searching, and anything older than your window are dropped too.
+1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. The remote boards return the same worldwide ads whatever the country, so they are searched once per run, not once per country. If a run is cut short, whatever it collected is still used.
+2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. Ads the job board marks hybrid or on-site, ads that ask for set office days or heavy travel (30%+), ads limited to countries or regions you aren't searching, and anything older than your window are dropped too. Language and clearance rules only drop hard requirements: "German is a plus" stays in, and a basic BPSS check isn't treated as a clearance. The dashboard shows how many ads each rule dropped, so you can see when a rule is too strict.
 3. **AI review.** Every ad that's left is read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `~moonshotai/kimi-pro-latest`). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
 4. **Email.** The survivors are grouped into *Strong*, *Good* and *Worth a look*, each with a one-line summary, small fact chips (✓ Fully remote, Permanent, Senior, £90k) and at most two things to check.
 
@@ -70,7 +70,7 @@ There are **no spend caps**: a run spends what it needs, limited only by each ac
 | AI review | about $0.004–0.007 per ad reviewed (default model, low reasoning effort) |
 | Google Cloud | Cloud Run, Scheduler, Storage, Secret Manager, Cloud Build: cents per month, mostly within free tiers |
 
-Scraped ads ≈ *ads per board* × *keywords* × *boards* × *countries*; that's the setting that moves the bill most. Apify's free plan includes $5 of usage a month.
+Scraped ads ≈ *ads per board* × *keywords* × *boards* × *countries* (remote boards count once, not per country); that's the setting that moves the bill most. Apify's free plan includes $5 of usage a month.
 
 ---
 
@@ -229,6 +229,8 @@ python -m unittest discover -s tests -t .
 - **StepStone** was blocking the scraper (HTTP 403) when last tested, so leave it off unless you check it works.
 - **LinkedIn** works but is the slowest board. Keep parallel runs on.
 - **Remote boards** (Himalayas, Jobicy and others) don't filter by country, so the AI's "workable from your country" check matters most for these ads.
+- **Reed's remote-only filter doesn't hold:** in a test run, 187 of 234 Reed ads were hybrid or on-site. They're dropped for free, but you still pay to scrape them.
+- **LinkedIn rarely says whether a job is remote,** so many LinkedIn ads arrive flagged "Confirm fully remote".
 - **Some boards ignore the scraper's date filter.** The worker's own posted-within check catches those.
 
 ## License

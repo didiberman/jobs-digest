@@ -115,6 +115,15 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('Save settings', body)
         self.assertIn('kimi-pro-latest', body)
 
+    def test_dashboard_shows_keyword_filter_counts(self):
+        digest = {'at': '2026-12-20T09:00:00+00:00', 'candidates': 3, 'jobs': [],
+                  'funnel': {'passed': 3, 'title': 120, 'not English': 40}}
+        self.d.read_json.side_effect = lambda name: digest if name == 'digest.json' else {}
+        self.login()
+        body = self.c.get('/').get_data(as_text=True)
+        self.assertIn('3 of 163 ads passed', body)
+        self.assertLess(body.index('title: 120'), body.index('not English: 40'))
+
     def test_post_without_csrf_rejected(self):
         self.login()
         self.assertEqual(self.c.post('/pause').status_code, 403)

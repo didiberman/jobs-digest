@@ -60,6 +60,12 @@
   {% endfor %}
   {% for n in digest.notes or [] %}<p class="hint">{{ n }}</p>{% endfor %}
   {% for e in digest.errors or [] %}<p class="hint" style="color:var(--err)">{{ e }}</p>{% endfor %}
+  {% if digest.funnel %}
+  <details style="margin-top:8px"><summary>Keyword filter ({{ digest.funnel.get('passed', 0) }} of {{ digest.funnel.values()|sum }} ads passed)</summary>
+    <p class="hint">Why the other ads were left out. A big count in one row can mean a lever is too strict.</p>
+    {% for reason, n in digest.funnel|dictsort(by='value', reverse=true) if reason != 'passed' %}<span class="chip">{{ reason }}: {{ n }}</span>{% endfor %}
+  </details>
+  {% endif %}
   {% if digest.dropped %}
   <details style="margin-top:8px"><summary>Dropped by AI ({{ digest.dropped|length }})</summary>
     {% for d in digest.dropped %}<div class="lead"><a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> — {{ d.company }} ({{ d.country }})<div class="muted">{{ d.reason }} · fit {{ d.fit }}/10</div></div>{% endfor %}

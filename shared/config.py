@@ -71,7 +71,8 @@ DEFAULTS = {
     'exclude_clearance': True,
     'exclude_contract': False,
     # Keyword pass: free and instant, runs before the AI.
-    'title_terms': ['platform', 'devops', 'sre', 'reliability', 'infrastructure', 'cloud', 'kubernetes'],
+    'title_terms': ['platform', 'devops', 'dev ops', 'devsecops', 'sre', 'reliability', 'infrastructure', 'cloud',
+                    'kubernetes', 'k8s', 'openshift', 'container'],
     'required_terms': ['kubernetes', 'k8s', 'eks', 'terraform', 'opentofu'],
     'skill_points': [
         {'terms': ['eks', 'elastic kubernetes service'], 'points': 5},

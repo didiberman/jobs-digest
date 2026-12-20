@@ -300,7 +300,7 @@ class GeneralSearchTests(unittest.TestCase):
 
     def test_eligibility_flag_names_country(self):
         item = main.classify(job(DESCRIPTION.replace('within Germany', 'from home'), location='Remote'), 'GB', CFG, 7)
-        self.assertIn('Confirm you can work from United Kingdom', item['flags'])
+        self.assertIn('Confirm you can work from the United Kingdom', item['flags'])
 
 
 class SettingsInWorkerTests(unittest.TestCase):
@@ -323,6 +323,63 @@ class SettingsInWorkerTests(unittest.TestCase):
         self.assertIn('Paused', main.due({}, dict(CFG, paused=True), False))
         self.assertIsNotNone(main.due({'last_attempt': today}, CFG, False))
         self.assertIsNone(main.due({'last_attempt': today}, dict(CFG, paused=True), True))
+
+
+class AuditFixTests(unittest.TestCase):
+    """Cases found by replaying a real UK/Germany scan (2026-12-20)."""
+
+    def test_title_variants_are_matched(self):
+        for title in ('Lead Dev Ops Engineer | Remote', 'Senior DevSecOps Engineer', 'Senior OpenShift Engineer',
+                      'Senior Software Engineer, Containers'):
+            self.assertIsNotNone(main.classify(job(title=title), 'DE', CFG, 7), title)
+
+    def test_spaced_and_hyphenated_terms_match(self):
+        self.assertTrue(main.term_in('argo cd', 'we use argocd and argo-cd'))
+        self.assertTrue(main.term_in('dev ops', 'lead devops engineer'))
+        self.assertFalse(main.term_in('aws', 'labour laws'))
+
+    def test_german_as_a_plus_is_not_a_requirement(self):
+        for text in (' Fluency in English; German is a plus but not required.', ' Fluent English, fluent German preferred.'):
+            self.assertIsNotNone(main.classify(job(DESCRIPTION + text), 'DE', CFG, 7), text)
+        for text in (' German (C1) required, English a plus.', ' Fluent German and English are required.'):
+            self.assertIsNone(main.classify(job(DESCRIPTION + text), 'DE', CFG, 7), text)
+
+    def test_bpss_is_not_a_clearance(self):
+        self.assertIsNotNone(main.classify(job(DESCRIPTION + ' Security clearance: BPSS.'), 'GB', CFG, 7))
+        self.assertIsNone(main.classify(job(DESCRIPTION + ' Security clearance: BPSS and SC required.'), 'GB', CFG, 7))
+
+    def test_heavy_travel_is_not_remote(self):
+        lead, reason = main.screen(job(DESCRIPTION + ' Ability to travel up to 60% of the time.'), 'GB', CFG, 7)
+        self.assertEqual((lead, reason), (None, 'travel'))
+        self.assertIsNotNone(main.classify(job(DESCRIPTION + ' Travel up to 10%. No travel, 100% remote.'), 'GB', CFG, 7))
+
+    def test_regions_outside_search_dropped(self):
+        for loc in ('Vietnam', 'APAC', 'Ukraine', 'LATAM'):
+            self.assertEqual(main.screen(job(location=loc), 'GB', CFG, 7)[1], 'other country location', loc)
+
+    def test_remote_boards_searched_once(self):
+        cfg = dict(CFG, countries=['GB', 'DE', 'CH'],
+                   boards={'GB': ['indeed', 'remote'], 'DE': ['linkedin', 'remote'], 'CH': ['remote']})
+        self.assertEqual(main.search_plan(cfg), {'GB': ['indeed', 'remote'], 'DE': ['linkedin']})
+        cfg['boards']['GB'] = ['indeed']
+        self.assertEqual(main.search_plan(cfg), {'GB': ['indeed'], 'DE': ['linkedin', 'remote']})
+
+    def test_remote_board_ad_targets_every_country(self):
+        item = main.classify(job(DESCRIPTION.replace('within Germany', 'from home'), location='Remote'), 'GB', CFG, 7)
+        lead, _ = main.screen(job(DESCRIPTION.replace('within Germany', 'from home'), location='Remote'), 'GB', CFG, 7, ['GB', 'DE'])
+        self.assertEqual(lead['countries'], ['GB', 'DE'])
+        self.assertIn('Confirm you can work from the United Kingdom or Germany', lead['flags'])
+        self.assertEqual(item['countries'], ['GB'])
+
+    def test_concerns_do_not_repeat_flags(self):
+        out = ai.flags(verdict(fully_remote='unclear', concerns=['Fully remote working is not stated', 'Go experience needed']))
+        self.assertEqual(out, ['Confirm fully remote', 'Go experience needed'])
+
+    def test_rank_prefers_confirmed_remote_at_equal_fit(self):
+        sure = {'title': 'B', 'score': 5, 'ai': verdict(fit_score=9)}
+        unsure = {'title': 'A', 'score': 20, 'ai': verdict(fit_score=9, fully_remote='unclear')}
+        better = {'title': 'C', 'score': 5, 'ai': verdict(fit_score=10, fully_remote='unclear')}
+        self.assertEqual([j['title'] for j in sorted([unsure, sure, better], key=main.rank)], ['C', 'B', 'A'])
 
 
 if __name__ == '__main__': unittest.main()

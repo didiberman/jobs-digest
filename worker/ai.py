@@ -45,10 +45,13 @@ ENUMS = {
 }
 ENUM_HELP = {
     'ad_language': 'Language the ad itself is written in',
-    'fully_remote': 'Can the job be done fully remotely (occasional offsites allowed)?',
+    'fully_remote': 'Can the job be done fully remotely? "yes" allows only occasional offsites (a few times a year). '
+                    '"no" for hybrid, any regular office days, or regular travel (e.g. 20%+ of the time or monthly client visits). '
+                    '"unclear" if the ad does not say.',
     'country_ok': 'Can the job be done while living in one of the target countries?',
     'other_language': 'Is fluency needed in a language the candidate does not speak fluently, per the profile?',
-    'clearance': 'Government security clearance',
+    'clearance': 'Government security clearance (e.g. SC, DV, TS/SCI, Sicherheitsüberprüfung). Basic pre-employment '
+                 'checks (BPSS, DBS, criminal record or background checks) are not a clearance: answer "not_mentioned".',
     'employment': 'Permanent employment or contract/freelance',
     'seniority': 'Level the ad asks for',
 }
@@ -177,7 +180,13 @@ def decide(verdict, cfg):
     return None
 
 
+# Concerns that only restate a flag below are dropped, so each point appears once.
+RESTATES = {'fully_remote': r'remote|hybrid|office', 'country_ok': r'country|eligib|located|based in|right to work|work from|residen'}
+
+
 def flags(verdict):
+    concerns = [c for c in verdict['concerns']
+                if not any(verdict[k] == 'unclear' and re.search(p, c.lower()) for k, p in RESTATES.items())]
     out = []
     if verdict['fully_remote'] == 'unclear':
         out.append('Confirm fully remote')
@@ -193,4 +202,4 @@ def flags(verdict):
         out.append('Clearance may be needed later')
     if verdict['employment'] == 'contract':
         out.append('Contract role')
-    return out + verdict['concerns']
+    return out + concerns

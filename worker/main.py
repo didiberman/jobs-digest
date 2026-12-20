@@ -26,6 +26,15 @@ TODAY = dt.datetime.now(dt.timezone.utc).date()
 APIFY_TIMEOUT = 900  # seconds per country run; a run that overruns keeps what it collected
 ITEM_FIELDS = 'title,company,location,workplace,jobType,salary,postedAt,description,url,board,alsoOn,seniorityClass'
 DASHBOARD = os.environ.get('DASHBOARD_URL', '')
+# Places outside the actor's country list that remote boards use as ad locations.
+OTHER_PLACES = ['apac', 'asia', 'asia pacific', 'latam', 'latin america', 'americas', 'north america', 'south america',
+                'africa', 'middle east', 'vietnam', 'ukraine', 'pakistan', 'nigeria', 'kenya', 'egypt', 'turkey', 'türkiye',
+                'serbia', 'bulgaria', 'hungary', 'greece', 'croatia', 'lithuania', 'latvia', 'estonia', 'slovakia', 'slovenia',
+                'indonesia', 'thailand', 'china', 'taiwan', 'south korea', 'israel', 'chile', 'peru', 'uruguay', 'costa rica',
+                'armenia', 'bangladesh', 'sri lanka', 'nepal', 'ghana', 'morocco', 'tunisia', 'belarus', 'russia', 'kazakhstan']
+# Words that turn "German ..." into a nice-to-have rather than a requirement.
+SOFT_LANGUAGE = re.compile(r'\b(?:preferred|a plus|nice to have|nice-to-have|not required|not a must|not necessary|advantage|'
+                           r'advantageous|beneficial|bonus|helpful|desirable|von vorteil|wünschenswert|optional)\b')
 
 
 def clean(s):
@@ -35,6 +44,12 @@ def clean(s):
 
 def classify(job, country, cfg, min_score):
     """Cheap keyword pass. Returns a lead dict, or None to drop."""
+    return screen(job, country, cfg, min_score)[0]
+
+
+def screen(job, country, cfg, min_score, targets=None):
+    """Keyword pass with the reason: returns (lead, None) or (None, drop reason).
+    targets: countries the ad is a candidate for (default: the searched country; remote boards serve several)."""
     title = job.get('title') or ''
     desc = job.get('description') or job.get('descriptionText') or ''
     text = clean(title + ' ' + desc)
@@ -42,54 +57,60 @@ def classify(job, country, cfg, min_score):
     workplace = clean(job.get('workplace') or '')
     job_type = clean(job.get('jobType') or '')
     if not desc or len(desc) < 120:
-        return None
+        return None, 'too short'
     # The board's own workplace field is reliable for hybrid/on-site; "remote" still gets checked below and by the AI.
     if cfg['require_fully_remote'] and workplace in ('hybrid', 'on-site', 'onsite', 'on site', 'office'):
-        return None
+        return None, 'board says hybrid/on-site'
     if cfg['exclude_contract'] and re.search(r'contract|freelance|temporary', job_type):
-        return None
+        return None, 'contract'
     if cfg['title_terms'] and not any(term_in(t, clean(title)) for t in cfg['title_terms']):
-        return None
+        return None, 'title'
     if cfg['exclude_clearance']:
-        if re.search(r'\b(sc|dv|developed vetting|security check|sicherheitsüberprüfung|sicherheitsueberpruefung|ü2|sü2)\b.{0,65}\b(required|essential|mandatory|cleared|voraussetzung|erforderlich)\b|\b(required|active|current|must hold|holding|existing)\b.{0,50}\b(sc|dv|security clearance)\b|\bsc[ -]cleared\b', text):
-            return None
-        if re.search(r'\b(?:sc clearance|sc security clearance|security clearance|sc[ -]cleared|dv clearance|uk clearance)\b', text) and not re.search(r'no (?:sc |security )?clearance (?:is )?(?:required|needed)', text):
-            return None
+        # BPSS / "baseline" is a standard UK pre-employment check, not a security clearance.
+        text_c = re.sub(r'(?:security )?clearance\W{0,3}(?:level\W{0,3})?(?:bpss|baseline)\b|\b(?:bpss|baseline)(?: security)?(?: clearance| check)?', ' ', text)
+        if re.search(r'\b(sc|dv|developed vetting|security check|sicherheitsüberprüfung|sicherheitsueberpruefung|ü2|sü2)\b.{0,65}\b(required|essential|mandatory|cleared|voraussetzung|erforderlich)\b|\b(required|active|current|must hold|holding|existing)\b.{0,50}\b(sc|dv|security clearance)\b|\bsc[ -]cleared\b', text_c):
+            return None, 'clearance'
+        if re.search(r'\b(?:sc clearance|sc security clearance|security clearance|sc[ -]cleared|dv clearance|uk clearance)\b', text_c) and not re.search(r'no (?:sc |security )?clearance (?:is )?(?:required|needed)', text_c):
+            return None, 'clearance'
     # Language rules here only recognise German; the AI review handles every language.
-    if cfg['exclude_language_required'] and re.search(r'\b(german|deutsch)(?: language|kenntnisse)?\b.{0,60}\b(required|mandatory|essential|fluent|c1|c2|fließend|erforderlich|voraussetzung)\b|\b(fluent|native|c1|c2)\b.{0,25}\b(german|deutsch)\b', text):
-        return None
+    if cfg['exclude_language_required'] and german_required(text):
+        return None, 'language required'
     if cfg['require_english_ad']:
         german = len(re.findall(r'\b(?:und|der|die|das|deine|deiner|kenntnisse|erfahrung|arbeitest|aufgaben|wir|mit|du|unser)\b', text))
         english = len(re.findall(r'\b(?:and|the|your|you|experience|work|with|our|skills|engineer|are)\b', text))
         if german > max(8, english * 1.4):
-            return None
+            return None, 'not English'
     others = [c for c in config.COUNTRIES if c not in cfg['countries']]
     if any(re.search(rf'\b{re.escape(n)}\s+only\b', text + ' ' + location) for c in others for n in country_names(c)):
-        return None
+        return None, 'other country only'
     reasons, score = [], 0
     for skill in cfg['skill_points']:
         if any(term_in(t, text) for t in skill['terms']):
             score += skill['points']
             reasons.append(skill['terms'][0])
     if score < min_score or (cfg['required_terms'] and not any(term_in(t, text) for t in cfg['required_terms'])):
-        return None
+        return None, 'low score'
     flags = []
     if re.search(r'\b(eligible|eligibility|undergo|obtain|obtainable|clearance|security check|sicherheitsüberprüfung|sicherheitsueberpruefung|\bsc\b)\b', text):
         flags.append('Check clearance requirements')
     if re.search(r'\b(german|deutsch)\b', text):
         flags.append('Check German-language requirement')
+    if cfg['require_fully_remote'] and travel_share(text) >= 30:
+        return None, 'travel'
     if cfg['require_fully_remote'] and re.search(r'\b(?:[4-5]|four|five)\s+days?\s+(?:per|a|each)\s+(?:month|week)|\b(?:[2-5]|two|three|four|five)\s+days?\s+(?:per|a|each)\s+week|\b(?:50|60|70|80|90|100)\s*%\s+(?:in[ -]office|on[ -]site|onsite|office)', text):
-        return None
+        return None, 'office days'
     if re.search(r'\b(?:hybrid|on[ -]site|in[ -]office|office|travel|customer sites|client sites|visits)\b', text):
         flags.append('Confirm office and travel frequency')
     if not re.search(r'fully remote|100\s*%\s*remote|remote first|remote-first|work from anywhere|remote (?:within|in|from|across)|remote work|work remotely', text):
         flags.append('Confirm remote arrangement')
     # Drop ads whose location names only countries we are not searching.
     wanted = [n for c in cfg['countries'] for n in country_names(c)] + ['europe', 'emea', 'worldwide', 'anywhere', 'global']
-    if location and any(term_in(n, location) for c in others for n in country_names(c)) and not any(term_in(n, location) for n in wanted):
-        return None
-    if not any(term_in(n, text + ' ' + location) for n in country_names(country) + ['europe', 'emea', 'worldwide', 'anywhere']):
-        flags.append(f'Confirm you can work from {config.COUNTRIES[country]}')
+    elsewhere = [n for c in others for n in country_names(c)] + OTHER_PLACES
+    if location and any(term_in(n, location) for n in elsewhere) and not any(term_in(n, location) for n in wanted):
+        return None, 'other country location'
+    targets = targets or [country]
+    if not any(term_in(n, text + ' ' + location) for c in targets for n in country_names(c) + ['europe', 'emea', 'worldwide', 'anywhere']):
+        flags.append('Confirm you can work from ' + ' or '.join(f'the {config.COUNTRIES[c]}' if c in ('GB', 'US', 'NL', 'AE', 'PH', 'CZ') else config.COUNTRIES[c] for c in targets))
     if re.search(r'contract|freelance|temporary', job_type):
         flags.append('Contract role')
     elif re.search(r'\b(?:contract|freelance|freelancer|b2b|inside ir35|outside ir35)\b', text):
@@ -100,15 +121,35 @@ def classify(job, country, cfg, min_score):
             break
     return {'title': title, 'company': job.get('company') or 'Employer not stated',
             'location': job.get('location') or country, 'url': job.get('url') or job.get('jobUrl') or '',
-            'date': (job.get('postedAt') or '')[:10], 'country': country, 'countries': [country], 'score': score,
+            'date': (job.get('postedAt') or '')[:10], 'country': country, 'countries': list(targets), 'score': score,
             'reasons': reasons, 'flags': list(dict.fromkeys(flags)),
             'salary': salary_text(job.get('salary')), 'workplace': job.get('workplace') or '', 'job_type': job.get('jobType') or '',
-            'board': job.get('board') or '', 'also_on': job.get('alsoOn') or [], 'description': desc, 'ai': None}
+            'board': job.get('board') or '', 'also_on': job.get('alsoOn') or [], 'description': desc, 'ai': None}, None
 
 
 def term_in(term, text):
-    """Whole-word, case-insensitive match; text is already cleaned."""
-    return re.search(r'(?<![a-z0-9])' + re.escape(term.lower()) + r'(?![a-z0-9])', text) is not None
+    """Whole-word, case-insensitive match; text is already cleaned. A space in the term also matches a hyphen or
+    nothing ("argo cd" finds "argocd", "argo-cd"), and a trailing "s" is allowed ("container" finds "containers")."""
+    words = [re.escape(w) for w in term.lower().split()]
+    return re.search(r'(?<![a-z0-9])' + r'[\s-]?'.join(words) + r's?(?![a-z0-9])', text) is not None
+
+
+def german_required(text):
+    """True if the ad asks for German as a requirement (not just a nice-to-have)."""
+    pattern = (r'\b(german|deutsch)(?:[- ]?language|[- ]?kenntnisse|[- ]?sprachkenntnisse)?\b.{0,60}?\b(required|mandatory|essential|'
+               r'fluent|fluency|c1|c2|fließend|erforderlich|voraussetzung|zwingend)\b|\b(fluent|fluency in|native|c1|c2)\b.{0,25}\b(german|deutsch)\b')
+    for m in re.finditer(pattern, text):
+        # Look at the match and the rest of its clause, so "German C1 required, English a plus" still counts.
+        clause = m.group(0) + re.match(r'[^,.;:()\n]{0,30}', text[m.end():]).group(0)
+        if not SOFT_LANGUAGE.search(clause):
+            return True
+    return False
+
+
+def travel_share(text):
+    """Highest travel percentage the ad states ("travel up to 60%", "40% travel"), or 0."""
+    shares = [int(a or b) for a, b in re.findall(r'\btravel\w*\b[^.%]{0,40}?\b(\d{2,3})\s*%(?!\s*remote)|\b(\d{2,3})\s*%\s+(?:of (?:the )?time )?(?:travel|on the road)', text)]
+    return max([s for s in shares if s <= 100], default=0)
 
 
 def country_names(code):
@@ -215,14 +256,14 @@ def start_run(body, headers, label):
     raise RuntimeError(f'{label} search never got an Apify run slot')
 
 
-def fetch_country(country, token, cfg, keywords=None):
-    """Run the scraper for one country (and optionally a subset of keywords). Returns (items, note).
+def fetch_country(country, token, cfg, keywords=None, boards=None):
+    """Run the scraper for one country (and optionally a subset of keywords or boards). Returns (items, note).
     Partial results are kept if the run stops early."""
     headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}
     keywords = keywords or cfg['keywords']
     label = f"{country} '{keywords[0]}'" if len(keywords) == 1 else country
     # Input follows the actor's OpenAPI input schema.
-    body = {'keywords': keywords, 'country': country, 'boards': cfg['boards'][country],
+    body = {'keywords': keywords, 'country': country, 'boards': boards or cfg['boards'][country],
             'remoteOnly': cfg['remote_only_search'], 'maxJobsPerBoard': cfg['max_jobs_per_board'],
             'datePosted': date_window(cfg['posted_within_days']), 'includeDetails': True,
             'onlyWithSalary': cfg['only_with_salary']}
@@ -256,6 +297,17 @@ def fetch_country(country, token, cfg, keywords=None):
     if not items:
         raise RuntimeError(f"{label} scraper ended {run['status']} with no results")
     return items, f"{label} search ended early ({run['status']}); used the {len(items)} ads it had collected."
+
+
+def search_plan(cfg):
+    """{country: boards} for this run. Remote boards are worldwide, so only the first country that has them searches them."""
+    plan, remote_done = {}, False
+    for c in cfg['countries']:
+        boards = [b for b in cfg['boards'][c] if b != 'remote' or not remote_done]
+        remote_done = remote_done or 'remote' in boards
+        if boards:
+            plan[c] = boards
+    return plan
 
 
 def send(message, password):
@@ -362,8 +414,10 @@ def balances_now(token, or_key):
 
 
 def rank(job):
+    """AI fit first; at equal fit, ads with fewer open questions (remote, country) come first, then keyword score."""
     v = job.get('ai')
-    return (-(v['fit_score'] if v else -1), -job['score'], job['title'].lower())
+    unclear = sum(v[k] == 'unclear' for k in ('fully_remote', 'country_ok')) if v else 2
+    return (-(v['fit_score'] if v else -1), unclear, -job['score'], job['title'].lower())
 
 
 def take_run_request(bucket):
@@ -450,9 +504,14 @@ def main():
     # One run per country, or per (country, keyword) when running in parallel: each keyword takes minutes per run.
     parallel = cfg['apify_parallel_runs']
     groups = [None] if parallel == 1 else [[k] for k in cfg['keywords']]
-    tasks = [(c, g) for c in cfg['countries'] for g in groups]
-    with ThreadPoolExecutor(max_workers=min(parallel, len(tasks)) if parallel > 1 else len(cfg['countries'])) as pool:
-        futures = [(c, g, pool.submit(fetch_country, c, token, cfg, g)) for c, g in tasks]
+    plan = search_plan(cfg)
+    tasks = [(c, g) for c in plan for g in groups]
+    with ThreadPoolExecutor(max_workers=max(1, min(parallel, len(tasks)) if parallel > 1 else len(plan))) as pool:
+        futures = [(c, g, pool.submit(fetch_country, c, token, cfg, g, plan[c])) for c, g in tasks]
+    # The remote boards return the same worldwide ads whatever the country, so they are searched once
+    # and each ad is a candidate for every country that has them switched on.
+    remote_targets = [c for c in cfg['countries'] if 'remote' in cfg['boards'][c]]
+    funnel = {}
     min_score = cfg['prefilter_min_score'] if cfg['ai_enabled'] else cfg['keyword_min_score']
     for country, group, future in futures:
         label = f"{country} '{group[0]}'" if group else country
@@ -464,13 +523,20 @@ def main():
             continue
         if note: notes.append(note)
         for row in rows:
-            parsed = classify(row, country, cfg, min_score=min_score)
+            targets = remote_targets if str(row.get('board') or '').startswith('remote') else [country]
+            parsed, reason = screen(row, country, cfg, min_score, targets)
             if not parsed or not parsed['url'] or not parsed['date']:
+                reason = reason or 'no link or date'
+                funnel[reason] = funnel.get(reason, 0) + 1
                 continue
             try: posted = dt.date.fromisoformat(parsed['date'])
-            except ValueError: continue
-            if not TODAY - dt.timedelta(days=cfg['posted_within_days']) <= posted <= TODAY:
+            except ValueError:
+                funnel['no link or date'] = funnel.get('no link or date', 0) + 1
                 continue
+            if not TODAY - dt.timedelta(days=cfg['posted_within_days']) <= posted <= TODAY:
+                funnel['too old'] = funnel.get('too old', 0) + 1
+                continue
+            funnel['passed'] = funnel.get('passed', 0) + 1
             add_candidate(found, parsed, seen, rejected)
     candidates = sorted(found.values(), key=lambda x: (-x['score'], x['title'].lower()))
     kept, dropped, ai_exhausted = ai_review(candidates, cfg, state, notes, or_key)
@@ -487,7 +553,7 @@ def main():
     state['last_sent'] = TODAY.isoformat()
     save_state()
     digest = {'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'forced': forced,
-              'candidates': len(candidates), 'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
+              'candidates': len(candidates), 'funnel': funnel, 'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
               'dropped': [{'title': j['title'], 'company': j['company'], 'url': j['url'], 'country': '/'.join(j['countries']),
                            'reason': reason, 'fit': fit} for j, reason, fit in dropped]}
     bucket.blob('digest.json').upload_from_string(json.dumps(digest), content_type='application/json')
