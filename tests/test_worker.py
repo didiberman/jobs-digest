@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 from tests import paths  # noqa: F401
 import ai
+import arbeitnow
 import config
 import main
 
@@ -124,7 +125,7 @@ class ApifyTests(unittest.TestCase):
                    'includeDetails', 'onlyWithSalary', 'excludeKeywords', 'proxyConfiguration'}
         self.assertLessEqual(set(body), allowed)
         self.assertLessEqual(set(body['boards']), {'linkedin', 'indeed', 'seek', 'stepstone', 'xing', 'wttj', 'dice', 'reed', 'remote'})
-        self.assertEqual(body['boards'], CFG['boards']['GB'])
+        self.assertEqual(body['boards'], [b for b in CFG['boards']['GB'] if b not in config.DIRECT_BOARDS])
 
     def test_partial_results_kept_when_run_stops_early(self):
         (items, note), _ = self.run_fetch('ABORTED', [{'title': 'x'}] * 3)
@@ -231,6 +232,67 @@ class AiTests(unittest.TestCase):
         self.assertEqual([x['fit_score'] for x in results], [8, 8])
         self.assertEqual(len(sent), 3)  # one refusal, then no temperature for every later call
         self.assertEqual(['temperature' in b for b in sent], [True, False, False])
+
+
+class ArbeitnowTests(unittest.TestCase):
+    NOW = int(__import__('time').time())
+
+    def entry(self, age_days=1, **over):
+        e = {'slug': 'x', 'company_name': 'Acme GmbH', 'title': 'Senior DevOps Engineer', 'remote': True,
+             'url': 'https://www.arbeitnow.com/jobs/companies/acme/senior-devops', 'tags': [], 'job_types': ['full time'],
+             'location': 'Berlin', 'created_at': self.NOW - age_days * 86400,
+             'description': '<p>Run our <b>EKS</b> platform.</p><ul><li>Terraform</li></ul><p>Fully remote &amp; async.</p>'}
+        e.update(over)
+        return e
+
+    def test_entry_becomes_scraper_item(self):
+        it = arbeitnow.item(self.entry())
+        self.assertEqual((it['company'], it['workplace'], it['board'], it['jobType']), ('Acme GmbH', 'Remote', 'arbeitnow', 'full time'))
+        self.assertIn('- Terraform', it['description'])
+        self.assertIn('Fully remote & async.', it['description'])
+        self.assertIsNone(arbeitnow.item(self.entry(remote=False))['workplace'])
+
+    def test_fetch_stops_at_the_date_window(self):
+        pages = [fake_response(200, {'data': [self.entry(1)] * 3, 'links': {'next': 'p2'}}),
+                 fake_response(200, {'data': [self.entry(9), self.entry(5)], 'links': {'next': 'p3'}}),  # pages mix dates
+                 fake_response(200, {'data': [self.entry(8), self.entry(10)], 'links': {'next': 'p4'}})]
+        session = MagicMock()
+        session.get.side_effect = pages
+        out, note = arbeitnow.fetch(7, session, pause=0)
+        self.assertEqual(len(out), 4)          # ads older than 7 days are left out
+        self.assertIsNone(note)
+        self.assertEqual(session.get.call_count, 3)  # page 3 is wholly outside the window, so no page 4
+
+    def test_rate_limit_retried_and_partial_results_kept(self):
+        busy = fake_response(429, {})
+        session = MagicMock()
+        session.get.side_effect = [fake_response(200, {'data': [self.entry(1)] * 2, 'links': {'next': 'p2'}}),
+                                   busy, fake_response(200, {'data': [self.entry(2)], 'links': {'next': None}})]
+        with patch.object(arbeitnow.time, 'sleep'):
+            out, note = arbeitnow.fetch(7, session)
+        self.assertEqual((len(out), note), (3, None))
+        session.get.side_effect = [fake_response(200, {'data': [self.entry(1)] * 2, 'links': {'next': 'p2'}})] + [busy] * 4
+        with patch.object(arbeitnow.time, 'sleep'):
+            out, note = arbeitnow.fetch(7, session)
+        self.assertEqual(len(out), 2)
+        self.assertIn('stopped at page 2', note)
+
+    def test_arbeitnow_is_not_sent_to_apify(self):
+        cfg = dict(CFG, countries=['GB', 'DE'], boards={'GB': ['indeed', 'arbeitnow'], 'DE': ['arbeitnow']})
+        self.assertEqual(main.search_plan(cfg), {'GB': ['indeed']})
+
+    def test_legal_form_does_not_split_a_job(self):
+        a = dict(main.classify(job(), 'DE', CFG, 7), company='Quantum-Systems GmbH')
+        b = dict(main.classify(job(), 'DE', CFG, 7), company='Quantum Systems')
+        self.assertEqual(main.key(a), main.key(b))
+        self.assertNotEqual(main.company_name('AS Roma'), '')
+
+    def test_jobs_seen_under_the_old_key_stay_seen(self):
+        lead = dict(main.classify(job(), 'DE', CFG, 7), company='Acme GmbH')
+        old = __import__('hashlib').sha256((main._norm('Acme GmbH') + '|' + main._norm(lead['title'])).encode()).hexdigest()
+        found = {}
+        main.add_candidate(found, lead, {old: '2026-12-01'}, {})
+        self.assertEqual(found, {})
 
 
 class AiReviewFlowTests(unittest.TestCase):

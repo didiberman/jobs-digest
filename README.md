@@ -6,7 +6,7 @@ It works for any kind of job: platform engineering, product design, data science
 
 ![Digest email](docs/email.png)
 
-- **Any of 35 countries:** LinkedIn and Indeed everywhere, plus Reed (UK), Dice (US), SEEK (AU/NZ), StepStone, XING, Welcome to the Jungle, and six remote-only boards.
+- **Any of 35 countries:** LinkedIn and Indeed everywhere, plus Reed (UK), Dice (US), SEEK (AU/NZ), StepStone, XING, Welcome to the Jungle, six remote-only boards, and [Arbeitnow](https://www.arbeitnow.com)'s free feed of employer career pages across Europe.
 - **AI that reads the ads for you:** it checks whether a job is really remote, whether you can do it from your country, whether it needs a language you don't speak or a security clearance, and how well it fits you (0–10). Then it explains why in one line.
 - **Never the same job twice:** it remembers what you've seen, across boards and countries.
 - **Cheap to run:** about $0.40 per run at default settings (almost all of it scraping; the AI review is about 3 cents), with email alerts before an account runs dry.
@@ -32,12 +32,12 @@ flowchart LR
 
 A run goes through four steps, each narrowing the ads down further:
 
-1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. The remote boards return the same worldwide ads whatever the country, so they are searched once per run, not once per country. If a run is cut short, whatever it collected is still used.
+1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. The remote boards return the same worldwide ads whatever the country, so they are searched once per run, not once per country. Alongside, the worker reads the last week of [Arbeitnow](https://www.arbeitnow.com)'s free feed (about 4,000 ads, under a minute, no Apify cost); it has no search, so the keyword pass does the picking. If a run or the feed is cut short, whatever it collected is still used.
 2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. Ads the job board marks hybrid or on-site, ads that ask for set office days or heavy travel (30%+), ads limited to countries or regions you aren't searching, and anything older than your window are dropped too. Language and clearance rules only drop hard requirements: "German is a plus" stays in, and a basic BPSS check isn't treated as a clearance. The dashboard shows how many ads each rule dropped, so you can see when a rule is too strict.
 3. **AI review.** Every ad that's left is read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `mistralai/mistral-5-flash`, see [Choosing a model](#choosing-a-model)). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
 4. **Email.** The survivors are grouped into *Strong*, *Good* and *Worth a look*, each with a one-line summary, small fact chips (✓ Fully remote, Permanent, Senior, £90k) and at most two things to check.
 
-**It remembers.** Jobs you were emailed aren't sent again for 90 days, and jobs the AI rejected aren't paid for again for 30 days. A job counts as the same when company and title match, whichever board or country it came from.
+**It remembers.** Jobs you were emailed aren't sent again for 90 days, and jobs the AI rejected aren't paid for again for 30 days. A job counts as the same when company and title match, whichever board or country it came from ("Acme GmbH" and "Acme" count as one company).
 
 **When something fails, it falls back:**
 - **A board fails:** the other searches carry on, and the email says what failed.
@@ -239,6 +239,7 @@ python -m unittest discover -s tests -t .
 
 ## Known quirks
 
+- **Arbeitnow** is free for personal use and asks for a link back to [arbeitnow.com](https://www.arbeitnow.com); for commercial use, contact them. Its feed is only roughly in date order and rate-limits fast paging, so the worker pauses between pages and keeps what it has if it's cut off. In testing it added about a dozen good matches a week that LinkedIn and Indeed didn't have.
 - **StepStone** was blocking the scraper (HTTP 403) when last tested, so leave it off unless you check it works.
 - **LinkedIn** works but is the slowest board. Keep parallel runs on.
 - **Remote boards** (Himalayas, Jobicy and others) don't filter by country, so the AI's "workable from your country" check matters most for these ads.

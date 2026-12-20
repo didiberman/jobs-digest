@@ -39,10 +39,13 @@ COUNTRY_ALIASES = {
 # Per the actor: LinkedIn, Indeed and the remote boards everywhere, plus local boards.
 _LOCAL = {'dice': ['US'], 'reed': ['GB'], 'seek': ['AU', 'NZ'], 'stepstone': ['DE', 'BE', 'ZA'],
           'xing': ['DE', 'AT', 'CH'], 'wttj': ['FR', 'BE', 'ES', 'DE', 'GB', 'NL', 'US']}
-BOARDS = {c: ['indeed', 'linkedin'] + [b for b, cs in _LOCAL.items() if c in cs] + ['remote'] for c in COUNTRIES}
+# Free feeds read directly by the worker, not through Apify.
+DIRECT_BOARDS = {'arbeitnow'}
+BOARDS = {c: ['indeed', 'linkedin'] + [b for b, cs in _LOCAL.items() if c in cs] + ['remote', 'arbeitnow'] for c in COUNTRIES}
 BOARD_NAMES = {'indeed': 'Indeed', 'linkedin': 'LinkedIn', 'dice': 'Dice', 'reed': 'Reed', 'seek': 'SEEK',
                'stepstone': 'StepStone', 'xing': 'XING', 'wttj': 'Welcome to the Jungle',
-               'remote': 'Remote boards (Himalayas, Remotive, Jobicy, Remote OK, WWR, Working Nomads)'}
+               'remote': 'Remote boards (Himalayas, Remotive, Jobicy, Remote OK, WWR, Working Nomads)',
+               'arbeitnow': 'Arbeitnow (employer career pages across Europe; free, no Apify cost)'}
 # Options that used to be offered but the actor rejects; dropped silently from stored settings.
 RETIRED_BOARDS = {'glassdoor'}
 # Settings that no longer exist (dropped) or were renamed (moved).
@@ -56,7 +59,7 @@ DEFAULTS = {
     'interval_days': 4,
     'countries': ['GB', 'DE'],
     'keywords': ['platform engineer', 'devops engineer', 'kubernetes', 'terraform'],
-    'boards': {'DE': ['indeed', 'remote'], 'GB': ['indeed', 'reed', 'remote']},
+    'boards': {'DE': ['indeed', 'remote', 'arbeitnow'], 'GB': ['indeed', 'reed', 'remote', 'arbeitnow']},
     'max_jobs_per_board': 35,
     'remote_only_search': True,
     'apify_parallel_runs': 4,

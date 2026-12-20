@@ -16,6 +16,7 @@ from google.cloud import storage
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
 import ai
+import arbeitnow
 import config
 import digest_email
 
@@ -169,19 +170,32 @@ def salary_text(s):
     return ' '.join(x for x in (s.get('currency') or '', rng) if x) + (f" / {s['period']}" if s.get('period') else '')
 
 
+# Legal-form words that vary between boards ("Quantum Systems" vs "Quantum-Systems GmbH").
+LEGAL_FORMS = {'gmbh', 'mbh', 'ag', 'se', 'kg', 'co', 'ltd', 'limited', 'plc', 'llc', 'inc', 'incorporated', 'corp',
+               'corporation', 'bv', 'nv', 'sa', 'sas', 'sarl', 'srl', 'spa', 'ab', 'as', 'oy', 'aps', 'pty'}
+
+
+def company_name(s):
+    words = re.findall(r'[a-z0-9]+', clean(s))
+    while len(words) > 1 and words[-1] in LEGAL_FORMS:
+        words.pop()
+    return ''.join(words)
+
+
 def _norm(s):
     return re.sub(r'[^a-z0-9]+', '', clean(s))
 
 
 def key(job):
     """Same company + title = same job, across boards and countries (remote jobs show up in both searches)."""
-    return hashlib.sha256((_norm(job['company']) + '|' + _norm(job['title'])).encode()).hexdigest()
+    return hashlib.sha256((company_name(job['company']) + '|' + _norm(job['title'])).encode()).hexdigest()
 
 
 def legacy_keys(job):
-    # Keys stored before 2026-12-20 included the country; still honoured until they expire from the state.
-    return [hashlib.sha256((_norm(job['company']) + '|' + _norm(job['title']) + '|' + c).encode()).hexdigest()
-            for c in job['countries']]
+    # Older key formats, still honoured until they expire from the state: per country (before 2026-12-20),
+    # and with legal forms like "GmbH" kept in the company name (before 2026-12-21).
+    full = _norm(job['company']) + '|' + _norm(job['title'])
+    return [hashlib.sha256(full.encode()).hexdigest()] + [hashlib.sha256((full + '|' + c).encode()).hexdigest() for c in job['countries']]
 
 
 def add_candidate(found, parsed, seen, rejected):
@@ -263,7 +277,7 @@ def fetch_country(country, token, cfg, keywords=None, boards=None):
     keywords = keywords or cfg['keywords']
     label = f"{country} '{keywords[0]}'" if len(keywords) == 1 else country
     # Input follows the actor's OpenAPI input schema.
-    body = {'keywords': keywords, 'country': country, 'boards': boards or cfg['boards'][country],
+    body = {'keywords': keywords, 'country': country, 'boards': boards or [b for b in cfg['boards'][country] if b not in config.DIRECT_BOARDS],
             'remoteOnly': cfg['remote_only_search'], 'maxJobsPerBoard': cfg['max_jobs_per_board'],
             'datePosted': date_window(cfg['posted_within_days']), 'includeDetails': True,
             'onlyWithSalary': cfg['only_with_salary']}
@@ -303,11 +317,16 @@ def search_plan(cfg):
     """{country: boards} for this run. Remote boards are worldwide, so only the first country that has them searches them."""
     plan, remote_done = {}, False
     for c in cfg['countries']:
-        boards = [b for b in cfg['boards'][c] if b != 'remote' or not remote_done]
+        # Free feeds (Arbeitnow) are read directly, not through Apify.
+        boards = [b for b in cfg['boards'][c] if b not in config.DIRECT_BOARDS and (b != 'remote' or not remote_done)]
         remote_done = remote_done or 'remote' in boards
         if boards:
             plan[c] = boards
     return plan
+
+
+def fetch_arbeitnow(cfg):
+    return arbeitnow.fetch(cfg['posted_within_days'])
 
 
 def send(message, password):
@@ -506,15 +525,16 @@ def main():
     groups = [None] if parallel == 1 else [[k] for k in cfg['keywords']]
     plan = search_plan(cfg)
     tasks = [(c, g) for c in plan for g in groups]
+    # Worldwide sources are read once per run; each ad is a candidate for every country that has the source on.
+    targets_for = {b: [c for c in cfg['countries'] if b in cfg['boards'][c]] for b in ('remote', 'arbeitnow')}
     with ThreadPoolExecutor(max_workers=max(1, min(parallel, len(tasks)) if parallel > 1 else len(plan))) as pool:
-        futures = [(c, g, pool.submit(fetch_country, c, token, cfg, g, plan[c])) for c, g in tasks]
-    # The remote boards return the same worldwide ads whatever the country, so they are searched once
-    # and each ad is a candidate for every country that has them switched on.
-    remote_targets = [c for c in cfg['countries'] if 'remote' in cfg['boards'][c]]
+        futures = []
+        if targets_for['arbeitnow']:
+            futures.append((targets_for['arbeitnow'][0], 'Arbeitnow', pool.submit(fetch_arbeitnow, cfg)))
+        futures += [(c, f"{c} '{g[0]}'" if g else c, pool.submit(fetch_country, c, token, cfg, g, plan[c])) for c, g in tasks]
     funnel = {}
     min_score = cfg['prefilter_min_score'] if cfg['ai_enabled'] else cfg['keyword_min_score']
-    for country, group, future in futures:
-        label = f"{country} '{group[0]}'" if group else country
+    for country, label, future in futures:
         try:
             rows, note = future.result()
         except Exception as exc:
@@ -523,7 +543,8 @@ def main():
             continue
         if note: notes.append(note)
         for row in rows:
-            targets = remote_targets if str(row.get('board') or '').startswith('remote') else [country]
+            board = str(row.get('board') or '')
+            targets = targets_for['remote'] if board.startswith('remote') else targets_for.get(board) or [country]
             parsed, reason = screen(row, country, cfg, min_score, targets)
             if not parsed or not parsed['url'] or not parsed['date']:
                 reason = reason or 'no link or date'
