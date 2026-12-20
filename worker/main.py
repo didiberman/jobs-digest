@@ -18,6 +18,7 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 import ai
 import config
 import digest_email
+import workable
 
 LOG = logging.getLogger('digest')
 API = 'https://api.apify.com/v2'
@@ -58,6 +59,9 @@ def screen(job, country, cfg, min_score, targets=None):
     job_type = clean(job.get('jobType') or '')
     if not desc or len(desc) < 120:
         return None, 'too short'
+    # Some boards (Workable) state the ad's language.
+    if cfg['require_english_ad'] and job.get('language') and not str(job['language']).lower().startswith('en'):
+        return None, 'not English'
     # The board's own workplace field is reliable for hybrid/on-site; "remote" still gets checked below and by the AI.
     if cfg['require_fully_remote'] and workplace in ('hybrid', 'on-site', 'onsite', 'on site', 'office'):
         return None, 'board says hybrid/on-site'
@@ -263,7 +267,7 @@ def fetch_country(country, token, cfg, keywords=None, boards=None):
     keywords = keywords or cfg['keywords']
     label = f"{country} '{keywords[0]}'" if len(keywords) == 1 else country
     # Input follows the actor's OpenAPI input schema.
-    body = {'keywords': keywords, 'country': country, 'boards': boards or cfg['boards'][country],
+    body = {'keywords': keywords, 'country': country, 'boards': boards or [b for b in cfg['boards'][country] if b not in config.DIRECT_BOARDS],
             'remoteOnly': cfg['remote_only_search'], 'maxJobsPerBoard': cfg['max_jobs_per_board'],
             'datePosted': date_window(cfg['posted_within_days']), 'includeDetails': True,
             'onlyWithSalary': cfg['only_with_salary']}
@@ -300,14 +304,19 @@ def fetch_country(country, token, cfg, keywords=None, boards=None):
 
 
 def search_plan(cfg):
-    """{country: boards} for this run. Remote boards are worldwide, so only the first country that has them searches them."""
+    """{country: Apify boards} for this run. Remote boards are worldwide, so only the first country that has them
+    searches them. Boards with their own free search (Workable) are not sent to Apify."""
     plan, remote_done = {}, False
     for c in cfg['countries']:
-        boards = [b for b in cfg['boards'][c] if b != 'remote' or not remote_done]
+        boards = [b for b in cfg['boards'][c] if b not in config.DIRECT_BOARDS and (b != 'remote' or not remote_done)]
         remote_done = remote_done or 'remote' in boards
         if boards:
             plan[c] = boards
     return plan
+
+
+def fetch_workable(keyword, country, cfg):
+    return workable.search(keyword, country, cfg), None
 
 
 def send(message, password):
@@ -506,15 +515,17 @@ def main():
     groups = [None] if parallel == 1 else [[k] for k in cfg['keywords']]
     plan = search_plan(cfg)
     tasks = [(c, g) for c in plan for g in groups]
-    with ThreadPoolExecutor(max_workers=max(1, min(parallel, len(tasks)) if parallel > 1 else len(plan))) as pool:
-        futures = [(c, g, pool.submit(fetch_country, c, token, cfg, g, plan[c])) for c, g in tasks]
+    direct = [(c, k) for c in cfg['countries'] if 'workable' in cfg['boards'][c] for k in cfg['keywords']]
+    with ThreadPoolExecutor(max_workers=4) as free_pool, \
+            ThreadPoolExecutor(max_workers=max(1, min(parallel, len(tasks)) if parallel > 1 else len(plan))) as pool:
+        futures = [(c, f"{c} Workable '{k}'", free_pool.submit(fetch_workable, k, c, cfg)) for c, k in direct]
+        futures += [(c, f"{c} '{g[0]}'" if g else c, pool.submit(fetch_country, c, token, cfg, g, plan[c])) for c, g in tasks]
     # The remote boards return the same worldwide ads whatever the country, so they are searched once
     # and each ad is a candidate for every country that has them switched on.
     remote_targets = [c for c in cfg['countries'] if 'remote' in cfg['boards'][c]]
     funnel = {}
     min_score = cfg['prefilter_min_score'] if cfg['ai_enabled'] else cfg['keyword_min_score']
-    for country, group, future in futures:
-        label = f"{country} '{group[0]}'" if group else country
+    for country, label, future in futures:
         try:
             rows, note = future.result()
         except Exception as exc:

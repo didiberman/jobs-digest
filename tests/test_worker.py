@@ -6,6 +6,7 @@ from tests import paths  # noqa: F401
 import ai
 import config
 import main
+import workable
 
 CFG = dict(config.DEFAULTS)
 
@@ -124,7 +125,7 @@ class ApifyTests(unittest.TestCase):
                    'includeDetails', 'onlyWithSalary', 'excludeKeywords', 'proxyConfiguration'}
         self.assertLessEqual(set(body), allowed)
         self.assertLessEqual(set(body['boards']), {'linkedin', 'indeed', 'seek', 'stepstone', 'xing', 'wttj', 'dice', 'reed', 'remote'})
-        self.assertEqual(body['boards'], CFG['boards']['GB'])
+        self.assertEqual(body['boards'], [b for b in CFG['boards']['GB'] if b != 'workable'])
 
     def test_partial_results_kept_when_run_stops_early(self):
         (items, note), _ = self.run_fetch('ABORTED', [{'title': 'x'}] * 3)
@@ -231,6 +232,42 @@ class AiTests(unittest.TestCase):
         self.assertEqual([x['fit_score'] for x in results], [8, 8])
         self.assertEqual(len(sent), 3)  # one refusal, then no temperature for every later call
         self.assertEqual(['temperature' in b for b in sent], [True, False, False])
+
+
+class WorkableTests(unittest.TestCase):
+    RESULT = {'title': 'Senior Platform Engineer', 'company': {'title': 'Acme'}, 'workplace': 'remote', 'language': 'en',
+              'employmentType': 'Full-time', 'created': '2026-12-18T10:00:00.000Z', 'url': 'https://jobs.workable.com/view/x',
+              'location': {'city': '', 'subregion': None, 'countryName': 'Germany'}, 'locations': ['TELECOMMUTE', 'Germany'],
+              'description': '<p>Run our <b>EKS</b> platform.</p>', 'requirementsSection': '<ul><li>Kubernetes</li><li>Terraform</li></ul>',
+              'benefitsSection': '<p>Fully remote &amp; flexible.</p>'}
+
+    def test_result_becomes_scraper_item(self):
+        it = workable.item(self.RESULT)
+        self.assertEqual((it['company'], it['workplace'], it['location'], it['board']), ('Acme', 'Remote', 'Germany', 'workable'))
+        self.assertIn('- Kubernetes', it['description'])
+        self.assertIn('Fully remote & flexible.', it['description'])
+        self.assertNotIn('<', it['description'])
+
+    def test_search_pages_and_caps(self):
+        pages = [fake_response(200, {'jobs': [self.RESULT] * 20, 'nextPageToken': 't1'}),
+                 fake_response(200, {'jobs': [self.RESULT] * 20, 'nextPageToken': 't2'})]
+        session = MagicMock()
+        session.get.side_effect = pages
+        out = workable.search('kubernetes', 'DE', dict(CFG, max_jobs_per_board=35, posted_within_days=7), session)
+        self.assertEqual(len(out), 35)
+        first, second = [c.kwargs['params'] for c in session.get.call_args_list]
+        self.assertEqual((first['location'], first['workplace'], first['day_range']), ('Germany', 'remote', 7))
+        self.assertNotIn('pageToken', first)
+        self.assertEqual(second['pageToken'], 't1')
+
+    def test_workable_is_not_sent_to_apify(self):
+        cfg = dict(CFG, countries=['GB', 'DE'], boards={'GB': ['indeed', 'workable'], 'DE': ['workable']})
+        self.assertEqual(main.search_plan(cfg), {'GB': ['indeed']})
+
+    def test_non_english_ad_dropped_by_language_field(self):
+        ad = dict(job(), language='de')
+        self.assertEqual(main.screen(ad, 'DE', CFG, 7)[1], 'not English')
+        self.assertIsNotNone(main.classify(dict(job(), language='en'), 'DE', CFG, 7))
 
 
 class AiReviewFlowTests(unittest.TestCase):
