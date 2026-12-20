@@ -37,10 +37,6 @@ env:
   EMAIL_TO: ${{ secrets.EMAIL_TO }}
   SMTP_USER: ${{ secrets.SMTP_USER }}
   DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
-  # Optional Cloudflare Access (Google login) in front of the dashboard; secrets so the email stays out of public logs.
-  ACCESS_TEAM_DOMAIN: ${{ secrets.ACCESS_TEAM_DOMAIN }}
-  ACCESS_AUD: ${{ secrets.ACCESS_AUD }}
-  ACCESS_EMAILS: ${{ secrets.ACCESS_EMAILS }}
 
 jobs:
   changes:
@@ -172,6 +168,10 @@ jobs:
       - name: Deploy dashboard service
         env:
           GH_TOKEN: ${{ github.token }}
+          # Optional Cloudflare Access (Google login); only this step sees them, and as secrets they stay out of public logs.
+          ACCESS_TEAM_DOMAIN: ${{ secrets.ACCESS_TEAM_DOMAIN }}
+          ACCESS_AUD: ${{ secrets.ACCESS_AUD }}
+          ACCESS_EMAILS: ${{ secrets.ACCESS_EMAILS }}
         run: |
           set -euo pipefail
           current="$(gh api repos/${GITHUB_REPOSITORY}/commits/main --jq .sha)"

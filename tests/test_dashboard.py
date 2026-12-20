@@ -73,6 +73,7 @@ class DashboardTests(unittest.TestCase):
         patch.object(self.d.config, 'save', side_effect=self.fake_save).start()
         patch.object(self.d, 'read_json', return_value={}).start()
         patch.object(self.d, 'bucket', return_value=MagicMock()).start()
+        patch.object(self.d, 'ACCESS_TEAM', '').start()  # Access has its own tests below; CI may have it configured
         self.addCleanup(patch.stopall)
         self.c = self.d.app.test_client()
 
