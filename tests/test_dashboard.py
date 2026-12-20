@@ -40,8 +40,7 @@ class ConfigTests(unittest.TestCase):
     def test_boards_match_actor_schema(self):
         actor = {'linkedin', 'indeed', 'seek', 'stepstone', 'xing', 'wttj', 'dice', 'reed', 'remote'}
         for code, boards in config.BOARDS.items():
-            self.assertLessEqual(set(boards) - config.DIRECT_BOARDS, actor, code)
-            self.assertIn('workable', boards)
+            self.assertLessEqual(set(boards), actor, code)
         for code, boards in config.DEFAULTS['boards'].items():
             self.assertLessEqual(set(boards), set(config.BOARDS[code]))
         self.assertEqual(len(config.COUNTRIES), 35)
