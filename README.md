@@ -46,7 +46,7 @@ A run goes through four steps, each narrowing the ads down further:
 
 ## The dashboard
 
-The dashboard has three tabs. **Overview** shows the next run, both account balances, and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Leads** lists the last digest, filterable by fit and searchable, plus what the AI dropped and why. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
+The dashboard has three tabs. **Overview** shows the next run, both account balances read live (OpenRouter also shows what your key spent today and this month, including other projects that share it), and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Leads** lists the last digest, filterable by fit and searchable, plus what the AI dropped and why. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
 
 | Group | Settings |
 | --- | --- |

@@ -304,6 +304,23 @@ class ArbeitnowTests(unittest.TestCase):
         self.assertEqual(found, {})
 
 
+class BalanceTests(unittest.TestCase):
+    def test_openrouter_balance_and_key_spend(self):
+        import balances
+        credits = fake_response(200, {'data': {'total_credits': 105, 'total_usage': 92.2588}})
+        key = fake_response(200, {'data': {'usage_daily': 1.2229, 'usage_monthly': 2.6102, 'limit_remaining': None}})
+        with patch.object(balances.requests, 'get', side_effect=[credits, key]):
+            b = balances.openrouter('k')
+        self.assertEqual((b['remaining'], b['key_month'], b['key_today']), (12.74, 2.6102, 1.2229))
+        self.assertNotIn('key_remaining', b)
+
+    def test_key_spend_is_optional(self):
+        import balances
+        credits = fake_response(200, {'data': {'total_credits': 10, 'total_usage': 4}})
+        with patch.object(balances.requests, 'get', side_effect=[credits, main.requests.ConnectionError()]):
+            self.assertEqual(balances.openrouter('k')['remaining'], 6)
+
+
 class AiReviewFlowTests(unittest.TestCase):
     def setUp(self):
         self.strong = main.classify(job(), 'DE', CFG, 7)

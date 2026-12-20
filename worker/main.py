@@ -17,6 +17,7 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 
 import ai
 import arbeitnow
+import balances as live
 import config
 import digest_email
 
@@ -218,23 +219,6 @@ def add_candidate(found, parsed, seen, rejected):
     found[identity]['countries'] = countries
 
 
-def apify_balance(token):
-    response = requests.get(f'{API}/users/me/limits', headers={'Authorization': f'Bearer {token}'}, timeout=20)
-    response.raise_for_status()
-    data = response.json()['data']
-    used, limit = data['current']['monthlyUsageUsd'], data['limits']['maxMonthlyUsageUsd']
-    return {'used': round(used, 2), 'limit': round(limit, 2), 'remaining': round(limit - used, 2),
-            'resets': (data.get('monthlyUsageCycle') or {}).get('endAt', '')[:10]}
-
-
-def openrouter_balance(api_key):
-    response = requests.get('https://openrouter.ai/api/v1/credits', headers={'Authorization': f'Bearer {api_key}'}, timeout=20)
-    response.raise_for_status()
-    data = response.json()['data']
-    return {'used': round(data['total_usage'], 2), 'limit': round(data['total_credits'], 2),
-            'remaining': round(data['total_credits'] - data['total_usage'], 2)}
-
-
 def date_window(days):
     return '24h' if days <= 1 else 'week' if days <= 7 else 'month'
 
@@ -427,7 +411,7 @@ def send_alert(lines, password, to):
 
 def balances_now(token, or_key):
     out = {}
-    for kind, fn, secret in (('apify', apify_balance, token), ('openrouter', openrouter_balance, or_key)):
+    for kind, fn, secret in (('apify', live.apify, token), ('openrouter', live.openrouter, or_key)):
         if not secret:
             continue
         try:

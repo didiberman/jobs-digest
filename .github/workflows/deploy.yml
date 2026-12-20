@@ -184,6 +184,6 @@ jobs:
           gcloud run deploy jobs-digest-dashboard --project=$PROJECT --region=$REGION \
             --image="$REGISTRY/dashboard@$digest" \
             --service-account=jobs-digest-dashboard@$SA_DOMAIN \
-            --set-secrets=/secrets/dashboard-password/value=jobs-digest-dashboard-password:latest,/secrets/dashboard-session/value=jobs-digest-dashboard-session:latest \
+            --set-secrets=/secrets/dashboard-password/value=jobs-digest-dashboard-password:latest,/secrets/dashboard-session/value=jobs-digest-dashboard-session:latest,/secrets/apify/token=jobs-digest-apify:latest,/secrets/openrouter/key=${{ vars.OPENROUTER_SECRET || 'jobs-digest-openrouter' }}:latest \
             --set-env-vars=STATE_BUCKET=$STATE_BUCKET,EMAIL_TO=$EMAIL_TO,GCP_PROJECT=$PROJECT,GCP_REGION=$REGION,JOB_NAME=jobs-digest,SCHEDULE_TIMEZONE=$SCHEDULE_TIMEZONE,ACCESS_TEAM_DOMAIN=$ACCESS_TEAM_DOMAIN,ACCESS_AUD=$ACCESS_AUD,ACCESS_EMAILS=$emails \
             --allow-unauthenticated --min-instances=0 --max-instances=1 --memory=256Mi --cpu=1 --concurrency=20 --quiet

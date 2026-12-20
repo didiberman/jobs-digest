@@ -100,7 +100,8 @@ for a in builder runner scheduler dashboard; do
   gcloud iam service-accounts add-iam-policy-binding "$(SA $a)" --member="serviceAccount:$(SA deployer)" --role=roles/iam.serviceAccountUser "${P[@]}" >/dev/null
 done
 for s in jobs-digest-apify jobs-digest-gmail "$OPENROUTER_SECRET"; do secret_role "$s" "$(SA runner)"; done
-for s in jobs-digest-dashboard-password jobs-digest-dashboard-session; do secret_role "$s" "$(SA dashboard)"; done
+# The dashboard also reads the Apify and OpenRouter keys, only to show live balances.
+for s in jobs-digest-dashboard-password jobs-digest-dashboard-session jobs-digest-apify "$OPENROUTER_SECRET"; do secret_role "$s" "$(SA dashboard)"; done
 
 step "GitHub OIDC (Workload Identity Federation)"
 REPO_ID=$(gh api "repos/$GITHUB_REPO" --jq .id)

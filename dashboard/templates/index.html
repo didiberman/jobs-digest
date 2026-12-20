@@ -61,7 +61,12 @@
     <div class="kpi"><div class="k">Last run</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
     <div class="kpi"><div class="k">Jobs emailed</div><div class="v">{{ status.seen }}</div><div class="s">remembered for 90 days</div></div>
     <div class="kpi"><div class="k">Dropped by AI</div><div class="v">{{ status.rejected }}</div><div class="s">not re-checked for 30 days</div></div>
-    <div class="kpi"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(status.ai_spent) }}</div><div class="s">{{ cfg.ai_model.split('/')[-1] }}</div></div>
+    {% set orb = status.balances.get('openrouter') or {} %}
+    {% if orb.key_month is defined %}
+    <div class="kpi"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(orb.key_month) }}</div><div class="s">whole key · digest runs ${{ '%.2f'|format(status.ai_spent) }}</div></div>
+    {% else %}
+    <div class="kpi"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(status.ai_spent) }}</div><div class="s">digest runs · {{ cfg.ai_model.split('/')[-1] }}</div></div>
+    {% endif %}
   </div>
 
   <div class="cols">
@@ -72,11 +77,22 @@
         {% if alert in ('low', 'exhausted') %}<span class="pill {{ 'err' if alert == 'exhausted' else 'off' }}">{{ alert }}</span>{% endif %}
         <a class="hint" href="{{ top_up }}" target="_blank" rel="noopener noreferrer">Top up ↗</a></div>
       {% if b %}
-        {% set pct = (100 * b.remaining / b.limit) if b.limit else 0 %}
-        <div class="row" style="align-items:baseline"><span style="font-size:22px;font-weight:700">${{ '%.2f'|format(b.remaining) }}</span><span class="muted">left of ${{ '%.2f'|format(b.limit) }}</span></div>
         {% set threshold = cfg['alert_' ~ kind ~ '_remaining_usd'] %}
-        <div class="meter {{ 'out' if b.remaining <= 0.01 else 'low' if b.remaining < threshold }}"><span style="width:{{ [[pct, 0]|max, 100]|min }}%"></span></div>
-        <div class="hint">{% if b.resets %}Resets {{ b.resets }}. {% endif %}Alert below ${{ '%.2f'|format(threshold) }}.</div>
+        {% set left = [b.remaining, b.key_remaining]|min if b.key_remaining is defined else b.remaining %}
+        {% set level = 'out' if left <= 0.01 else 'low' if left < threshold else '' %}
+        {% if kind == 'apify' %}
+          {# Apify has a real monthly limit, so a meter makes sense. #}
+          {% set pct = (100 * b.remaining / b.limit) if b.limit else 0 %}
+          <div class="row" style="align-items:baseline"><span style="font-size:22px;font-weight:700">${{ '%.2f'|format(b.remaining) }}</span><span class="muted">left of ${{ '%.2f'|format(b.limit) }} this month</span></div>
+          <div class="meter {{ level }}"><span style="width:{{ [[pct, 0]|max, 100]|min }}%"></span></div>
+          <div class="hint">{% if b.resets %}Resets {{ b.resets }}. {% endif %}Alert below ${{ '%.2f'|format(threshold) }}.</div>
+        {% else %}
+          {# OpenRouter credit is pay-as-you-go: show what's left and what this key spends, not a meter against lifetime credit. #}
+          <div class="row" style="align-items:baseline"><span style="font-size:22px;font-weight:700{% if level %};color:var(--{{ 'err' if level == 'out' else 'warn' }}){% endif %}">${{ '%.2f'|format(left) }}</span><span class="muted">credit left{% if b.key_remaining is defined %} (this key's limit){% endif %}</span></div>
+          {% if b.key_month is defined %}<div class="muted" style="margin-top:6px">This key: ${{ '%.2f'|format(b.key_today) }} today · ${{ '%.2f'|format(b.key_month) }} this month</div>{% endif %}
+          <div class="hint">Shared with your other projects. Alert below ${{ '%.2f'|format(threshold) }}.</div>
+        {% endif %}
+        <div class="hint">{% if b.live %}Live{% else %}From the last run{% endif %}{% if status.balances.at %} · <span data-when="{{ status.balances.at }}">{{ status.balances.at[:16]|replace('T', ' ') }}</span>{% endif %}</div>
       {% else %}<div class="muted">Shown after the next run.</div>{% endif %}
     </div>
     {% endfor %}

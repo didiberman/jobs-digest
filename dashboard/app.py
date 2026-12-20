@@ -26,6 +26,7 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import storage
 
+import balances as live
 import config
 
 LOG = logging.getLogger('dashboard')
@@ -64,6 +65,8 @@ _bucket = None
 _failures = {}
 _lock = threading.Lock()
 _models = {'at': 0, 'items': {}}
+_balances = {'at': 0, 'data': {}}
+BALANCE_TTL = 300  # seconds; balances are read live, at most every 5 minutes
 
 
 def bucket():
@@ -222,8 +225,13 @@ def login():
 @login_required
 def logout():
     session.clear()
-    # Cloudflare's logout endpoint ends the Google login session for this site too.
-    return redirect('/cdn-cgi/access/logout' if access_on() else APP + '/login')
+    if not access_on():
+        return redirect(APP + '/login')
+    # Show the entry page; its script calls Cloudflare's logout endpoint (ending the Access session for every
+    # app) in the background, then settles on '/'. Cloudflare's own logged-out page is never shown.
+    resp = app.make_response(render_template('welcome.html', app_url=APP, signing_out=True))
+    resp.delete_cookie('CF_Authorization', path='/')
+    return resp
 
 
 def openrouter_models():
@@ -235,6 +243,26 @@ def openrouter_models():
         except Exception:
             LOG.warning('Could not load OpenRouter models')
     return _models['items']
+
+
+def live_balances(snapshot):
+    """Apify and OpenRouter balances read now (cached briefly). Falls back per account to the worker's
+    snapshot from its last run when a key isn't mounted or the read fails."""
+    if time.time() - _balances['at'] > BALANCE_TTL:
+        data = {}
+        for kind, fn, path in (('apify', live.apify, '/secrets/apify/token'), ('openrouter', live.openrouter, '/secrets/openrouter/key')):
+            secret = read_secret(path)
+            if not secret:
+                continue
+            try:
+                data[kind] = dict(fn(secret), live=True)
+            except Exception as exc:
+                LOG.warning('Could not read %s balance: %s', kind, type(exc).__name__)
+        _balances.update(at=time.time(), data=data, when=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
+    out = {k: v for k, v in (snapshot or {}).items() if k in ('apify', 'openrouter')}
+    out.update(_balances['data'])
+    out['at'] = _balances.get('when') if _balances['data'] else (snapshot or {}).get('at')
+    return out
 
 
 def model_price(model_id):
@@ -276,7 +304,7 @@ def index():
         'failed': bool(state.get('last_attempt') and state.get('last_attempt') != state.get('last_sent')),
         'last_skip': state.get('last_skip'),
         'next_run': next_run(state, cfg),
-        'balances': state.get('balances', {}),
+        'balances': live_balances(state.get('balances')),
         'alerts': state.get('alerts', {}),
         'ai_spent': ai_use.get('spent', 0.0),
         'seen': len(state.get('seen', {})),
