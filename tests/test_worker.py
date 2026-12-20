@@ -294,6 +294,15 @@ class ArbeitnowTests(unittest.TestCase):
         main.add_candidate(found, lead, {old: '2026-12-01'}, {})
         self.assertEqual(found, {})
 
+    def test_old_per_country_key_matches_other_spelling(self):
+        # Rejected on 20 Dec from LinkedIn as "Quantum Systems" (per-country key), later seen as "Quantum-Systems GmbH".
+        title = 'Senior Software Engineer - Developer Infrastructure (m/f/d)'
+        old = __import__('hashlib').sha256((main._norm('Quantum Systems') + '|' + main._norm(title) + '|DE').encode()).hexdigest()
+        lead = dict(main.classify(job(), 'DE', CFG, 7), company='Quantum-Systems GmbH', title=title, countries=['GB', 'DE', 'CH'])
+        found = {}
+        main.add_candidate(found, lead, {}, {old: '2026-12-20'})
+        self.assertEqual(found, {})
+
 
 class AiReviewFlowTests(unittest.TestCase):
     def setUp(self):

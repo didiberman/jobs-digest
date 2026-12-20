@@ -194,8 +194,13 @@ def key(job):
 def legacy_keys(job):
     # Older key formats, still honoured until they expire from the state: per country (before 2026-12-20),
     # and with legal forms like "GmbH" kept in the company name (before 2026-12-21).
-    full = _norm(job['company']) + '|' + _norm(job['title'])
-    return [hashlib.sha256(full.encode()).hexdigest()] + [hashlib.sha256((full + '|' + c).encode()).hexdigest() for c in job['countries']]
+    # Both company spellings are tried, so "Quantum-Systems GmbH" still matches a stored "Quantum Systems".
+    title = _norm(job['title'])
+    out = []
+    for company in dict.fromkeys((_norm(job['company']), company_name(job['company']))):
+        out.append(hashlib.sha256(f'{company}|{title}'.encode()).hexdigest())
+        out += [hashlib.sha256(f'{company}|{title}|{c}'.encode()).hexdigest() for c in job['countries']]
+    return out
 
 
 def add_candidate(found, parsed, seen, rejected):
