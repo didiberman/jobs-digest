@@ -30,6 +30,8 @@ value() {  # $1 or the contents of ${1}_FILE
 TOKEN=$(value CF_API_TOKEN)
 SECRET=$(value GOOGLE_CLIENT_SECRET)
 HOST="$SUBDOMAIN.$CF_ZONE"
+# Only the dashboard (/app) is guarded; "/" is a public entry page with a "Continue with Google" button.
+GUARDED="$HOST/app"
 API=https://api.cloudflare.com/client/v4
 cf() { curl -sS -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
 ok() { local r; r=$(cat); jq -e '.success' <<<"$r" >/dev/null || { echo "Cloudflare error: $(jq -c .errors <<<"$r")" >&2; exit 1; }; printf '%s' "$r"; }
@@ -47,10 +49,10 @@ IDP=$(cf "$A/identity_providers" | ok | jq -r '[.result[] | select(.type == "goo
 if [ -n "$IDP" ]; then cf -X PUT "$A/identity_providers/$IDP" --data "$IDP_BODY" | ok >/dev/null
 else IDP=$(cf -X POST "$A/identity_providers" --data "$IDP_BODY" | ok | jq -r '.result.id'); fi
 
-echo "==> Access application for $HOST"
-APP_BODY=$(jq -n --arg host "$HOST" --arg idp "$IDP" '{name: "Jobs digest dashboard", domain: $host, type: "self_hosted",
+echo "==> Access application for $GUARDED"
+APP_BODY=$(jq -n --arg host "$GUARDED" --arg idp "$IDP" '{name: "Jobs digest dashboard", domain: $host, type: "self_hosted",
   session_duration: "24h", allowed_idps: [$idp], auto_redirect_to_identity: true, app_launcher_visible: false}')
-APP=$(cf "$A/apps" | ok | jq -r --arg host "$HOST" '[.result[] | select(.domain == $host)][0].id // empty')
+APP=$(cf "$A/apps" | ok | jq -r --arg a "$GUARDED" --arg b "$HOST" '[.result[] | select(.domain == $a or .domain == $b)][0].id // empty')
 if [ -n "$APP" ]; then RES=$(cf -X PUT "$A/apps/$APP" --data "$APP_BODY" | ok)
 else RES=$(cf -X POST "$A/apps" --data "$APP_BODY" | ok); APP=$(jq -r '.result.id' <<<"$RES"); fi
 AUD=$(jq -r '.result.aud' <<<"$RES")

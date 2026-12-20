@@ -21,7 +21,7 @@ from zoneinfo import ZoneInfo
 import google.auth
 import jwt
 import requests
-from flask import Flask, abort, flash, redirect, render_template, request, session
+from flask import Flask, abort, flash, g, redirect, render_template, request, session
 from google.api_core.exceptions import NotFound, PreconditionFailed
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import storage
@@ -33,6 +33,8 @@ TZ = ZoneInfo(os.environ.get('SCHEDULE_TIMEZONE', 'Europe/Berlin'))
 PROJECT = os.environ.get('GCP_PROJECT', '')
 REGION = os.environ.get('GCP_REGION', 'europe-west3')
 JOB = os.environ.get('JOB_NAME', 'jobs-digest')
+APP = '/app'  # the dashboard; '/' is a public entry page when Cloudflare Access guards APP
+PUBLIC = {'/', '/healthz'}
 ACCESS_TEAM = os.environ.get('ACCESS_TEAM_DOMAIN', '').strip().removeprefix('https://').strip('/')
 ACCESS_AUD = os.environ.get('ACCESS_AUD', '').strip()
 ACCESS_EMAILS = {e.lower() for e in re.split(r'[\s,;]+', os.environ.get('ACCESS_EMAILS', '')) if e}
@@ -49,6 +51,15 @@ app = Flask(__name__)
 app.secret_key = read_secret('/secrets/dashboard-session/value') or secrets.token_urlsafe(32)
 app.config.update(SESSION_COOKIE_NAME='__Host-jobs', SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=12))
+
+
+@app.template_filter('flag')
+def flag(code):
+    """Country code to flag emoji (GB -> the UK flag)."""
+    code = str(code or '').upper()
+    return ''.join(chr(0x1F1E6 + ord(c) - 65) for c in code) if len(code) == 2 and code.isalpha() else code
+
+
 _bucket = None
 _failures = {}
 _lock = threading.Lock()
@@ -101,11 +112,21 @@ def note_failure(ip):
         _failures[ip] = (count + 1, first)
 
 
+def access_on():
+    return bool(ACCESS_TEAM and ACCESS_AUD)
+
+
 def login_required(view):
+    """With Cloudflare Access on, the Google login (checked in cloudflare_access) is the only login.
+    Without it, the dashboard password is."""
     @wraps(view)
     def wrapper(*args, **kwargs):
+        if access_on() and not session.get('auth'):
+            session.permanent = True
+            session['auth'] = True
+            session['csrf'] = secrets.token_urlsafe(24)
         if not session.get('auth'):
-            return redirect('/login')
+            return redirect(APP + '/login')
         return view(*args, **kwargs)
     return wrapper
 
@@ -130,11 +151,13 @@ def access_email(token):
 
 @app.before_request
 def cloudflare_access():
-    if not (ACCESS_TEAM and ACCESS_AUD) or request.path == '/healthz':
+    if not access_on() or request.path in PUBLIC:
         return
     token = request.headers.get('Cf-Access-Jwt-Assertion') or request.cookies.get('CF_Authorization', '')
-    if not token or not access_email(token):
+    email = access_email(token) if token else None
+    if not email:
         abort(403)
+    g.email = email
 
 
 @app.before_request
@@ -146,7 +169,7 @@ def csrf_protect():
     allowed = {request.headers.get('X-Forwarded-Host'), request.host}
     if origin and origin != 'null' and urlparse(origin).netloc not in allowed:
         abort(403)
-    if request.path != '/login' and not hmac.compare_digest(request.form.get('csrf', ''), session.get('csrf', '-')):
+    if request.path != APP + '/login' and not hmac.compare_digest(request.form.get('csrf', ''), session.get('csrf', '-')):
         abort(403)
 
 
@@ -166,8 +189,18 @@ def healthz():
     return 'ok'
 
 
-@app.route('/login', methods=['GET', 'POST'])
+@app.get('/')
+def welcome():
+    """Public entry page. With Google login on, its button leads to APP, which Cloudflare Access guards."""
+    if not access_on():
+        return redirect(APP)
+    return render_template('welcome.html', app_url=APP)
+
+
+@app.route(APP + '/login', methods=['GET', 'POST'])
 def login():
+    if access_on():
+        return redirect(APP)
     if request.method == 'POST':
         ip = client_ip()
         if too_many_failures(ip):
@@ -178,18 +211,19 @@ def login():
             session.permanent = True
             session['auth'] = True
             session['csrf'] = secrets.token_urlsafe(24)
-            return redirect('/')
+            return redirect(APP)
         note_failure(ip)
         time.sleep(1)
         return render_template('login.html', error='Wrong password.'), 401
     return render_template('login.html', error=None)
 
 
-@app.post('/logout')
+@app.post(APP + '/logout')
 @login_required
 def logout():
     session.clear()
-    return redirect('/login')
+    # Cloudflare's logout endpoint ends the Google login session for this site too.
+    return redirect('/cdn-cgi/access/logout' if access_on() else APP + '/login')
 
 
 def openrouter_models():
@@ -228,7 +262,7 @@ def next_run(state, cfg):
     return slot.strftime('%a %d %b, 09:00 ') + TZ.key.split('/')[-1].replace('_', ' ')
 
 
-@app.get('/')
+@app.get(APP)
 @login_required
 def index():
     cfg, generation, cfg_error = config.load(bucket())
@@ -253,7 +287,7 @@ def index():
                            digest=digest, numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
                            board_names=config.BOARD_NAMES, skill_text=config.skill_lines(cfg['skill_points']),
                            efforts=config.EFFORTS, models=sorted(openrouter_models()), price=model_price(cfg['ai_model']),
-                           default_email=os.environ.get('EMAIL_TO', ''), csrf=session['csrf'])
+                           default_email=os.environ.get('EMAIL_TO', ''), csrf=session['csrf'], user=g.get('email'))
 
 
 def form_to_config(form):
@@ -284,38 +318,38 @@ def write_config(cfg, generation):
     return False
 
 
-@app.post('/settings')
+@app.post(APP + '/settings')
 @login_required
 def save_settings():
     cfg = form_to_config(request.form)
     models = openrouter_models()
     if models and cfg['ai_model'].strip() not in models:
         flash(f"Not saved: OpenRouter has no model '{cfg['ai_model']}' that supports structured output.", 'error')
-        return redirect('/#ai')
+        return redirect(APP + '#ai')
     if write_config(cfg, int(request.form.get('generation', '0'))):
         flash('Settings saved. They apply from the next run.', 'ok')
-    return redirect('/')
+    return redirect(APP)
 
 
-@app.post('/pause')
+@app.post(APP + '/pause')
 @login_required
 def toggle_pause():
     cfg, generation, _ = config.load(bucket())
     cfg['paused'] = not cfg['paused']
     if write_config(cfg, generation):
         flash('Paused. Scheduled runs are skipped until you resume.' if cfg['paused'] else 'Resumed.', 'ok')
-    return redirect('/')
+    return redirect(APP)
 
 
-@app.post('/reset')
+@app.post(APP + '/reset')
 @login_required
 def reset():
     if write_config(dict(config.DEFAULTS), int(request.form.get('generation', '0'))):
         flash('All settings reset to defaults.', 'ok')
-    return redirect('/')
+    return redirect(APP)
 
 
-@app.post('/run')
+@app.post(APP + '/run')
 @login_required
 def run_now():
     blob = bucket().blob('run_request.json')
@@ -324,7 +358,7 @@ def run_now():
                                 content_type='application/json', if_generation_match=0)
     except PreconditionFailed:
         flash('A run is already requested.', 'error')
-        return redirect('/')
+        return redirect(APP)
     try:
         creds, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
         url = f'https://run.googleapis.com/v2/projects/{PROJECT}/locations/{REGION}/jobs/{JOB}:run'
@@ -333,9 +367,9 @@ def run_now():
         LOG.exception('Could not start job')
         blob.delete()
         flash('Could not start the run. Check the dashboard logs.', 'error')
-        return redirect('/')
+        return redirect(APP)
     flash('Run started. It takes about 5-10 minutes; the email and this page update when it finishes.', 'ok')
-    return redirect('/')
+    return redirect(APP)
 
 
 if __name__ == '__main__':

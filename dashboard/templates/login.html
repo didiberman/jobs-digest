@@ -1,13 +1,18 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Job Digest</title>{% include '_style.html' %}</head>
-<body><div class="wrap" style="max-width:380px;padding-top:12vh">
-<div class="card">
-  <h1 style="margin-bottom:12px">Job Digest</h1>
-  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
-  <form method="post" action="/login">
-    <label for="password">Password</label>
-    <input id="password" type="password" name="password" autocomplete="current-password" autofocus required>
-    <div style="margin-top:12px"><button class="primary" type="submit">Sign in</button></div>
-  </form>
-</div></div></body></html>
+<meta name="robots" content="noindex,nofollow"><title>Job Digest</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+{% include '_style.html' %}</head>
+<body><div class="wrap" style="max-width:400px;padding-top:14vh">
+  <div class="brand" style="justify-content:center;margin-bottom:18px"><span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span>Job Digest</div>
+  <div class="card" style="padding:24px">
+    <h2 style="font-size:17px">Sign in</h2>
+    <p class="hint" style="margin:4px 0 16px">Your automated job search.</p>
+    {% if error %}<div class="toast error">{{ error }}</div>{% endif %}
+    <form method="post" action="/app/login">
+      <label class="f" for="password">Password</label>
+      <input id="password" type="password" name="password" autocomplete="current-password" autofocus required>
+      <button class="primary" type="submit" style="width:100%;justify-content:center;margin-top:14px;padding:9px">Sign in</button>
+    </form>
+  </div>
+</div></body></html>

@@ -46,7 +46,7 @@ A run goes through four steps, each narrowing the ads down further:
 
 ## The dashboard
 
-The dashboard shows the latest digest, what the AI dropped and why, both account balances, and has **Run now** and **Pause** buttons. Everything below is editable and applies from the next run:
+The dashboard has three tabs. **Overview** shows the next run, both account balances, and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Leads** lists the last digest, filterable by fit and searchable, plus what the AI dropped and why. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
 
 | Group | Settings |
 | --- | --- |
@@ -166,7 +166,7 @@ gh run watch --repo "$GITHUB_REPO"
 gcloud run services describe jobs-digest-dashboard --region=${REGION:-europe-west3} --project=$PROJECT_ID --format='value(status.url)'
 ```
 
-That URL is the dashboard. Sign in with the password from step 1.
+That URL plus `/app` is the dashboard. Sign in with the password from step 1.
 
 ### 5. Optional: your own domain
 
@@ -190,7 +190,7 @@ export ACCESS_EMAILS=me@gmail.com GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET_FILE
 gh workflow run deploy.yml --repo "$GITHUB_REPO" -f target=dashboard
 ```
 
-After the redeploy the dashboard also refuses any request without a valid Access login, so its `run.app` address can't be used to skip it.
+Visitors then see a dark entry page at `/` with one **Continue with Google** button (the logo is [`dashboard/templates/_logo.html`](dashboard/templates/_logo.html); swap in your own). Only `/app`, the dashboard, is behind the Google login, and there is no password step. After the redeploy the dashboard also refuses any request without a valid Access login, so its `run.app` address can't be used to skip it. **Sign out** ends the Google session too.
 
 ### 6. Make it yours and check it works
 
@@ -240,7 +240,7 @@ tests/             unit tests (run in CI before every deploy)
 ```
 
 **Dashboard security:**
-- **Google login (optional):** with Cloudflare Access set up, only allowed Google accounts get through, and the app checks Cloudflare's signed token on every request.
+- **Google login (optional):** with Cloudflare Access set up, only allowed Google accounts get through, the app checks Cloudflare's signed token on every request, and the password is no longer asked for.
 - **Password:** only a salted scrypt hash is stored. To change it, re-run `setup-gcp.sh` with a new `DASHBOARD_PASSWORD_FILE`.
 - **Sessions:** last 12 hours.
 - **Logins:** rate-limited.

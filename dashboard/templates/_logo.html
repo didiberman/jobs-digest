@@ -1,0 +1,17 @@
+{# The "didi" wordmark on the entry page. Replace this SVG with your own logo; keep role="img" and an aria-label. #}
+<svg class="logo-mark" viewBox="4 4 156 72" role="img" aria-label="didi" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="4" y1="4" x2="160" y2="76">
+      <stop offset="0" stop-color="#e9e7ff"/><stop offset=".55" stop-color="#b8b2ff"/><stop offset="1" stop-color="#7c6cff"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3.2" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <g fill="none" stroke="url(#ink)" stroke-width="8.5" stroke-linecap="round">
+    <circle cx="30" cy="50" r="17"/><path d="M47 12v56"/>
+    <path d="M72 38v30"/>
+    <circle cx="108" cy="50" r="17"/><path d="M125 12v56"/>
+    <path d="M150 38v30"/>
+  </g>
+  <g class="dots" fill="#8ff3ff" filter="url(#glow)"><circle cx="72" cy="19" r="5.5"/><circle cx="150" cy="19" r="5.5"/></g>
+</svg>

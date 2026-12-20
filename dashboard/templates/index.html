@@ -1,183 +1,421 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>Job Digest</title>{% include '_style.html' %}</head>
-<body><div class="wrap">
+<meta name="robots" content="noindex,nofollow"><title>Job Digest</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+{% include '_style.html' %}</head>
+<body>
+{# ---------- helpers ---------- #}
+{% set short = {'indeed': 'Indeed', 'linkedin': 'LinkedIn', 'reed': 'Reed', 'dice': 'Dice', 'seek': 'SEEK', 'stepstone': 'StepStone',
+                'xing': 'XING', 'wttj': 'WTTJ', 'remote': 'Remote boards', 'arbeitnow': 'Arbeitnow'} %}
 {% macro num(name, label, hint='', step='1') -%}
   {% set lim = numbers[name] %}
-  <div><label for="{{ name }}">{{ label }}</label>
+  <div class="field"><label class="f" for="{{ name }}">{{ label }}</label>
   <input id="{{ name }}" type="number" name="{{ name }}" value="{{ cfg[name] }}" min="{{ lim[1] }}" max="{{ lim[2] }}" step="{{ step }}" required>
-  <div class="hint">{{ hint }}{% if hint %} {% endif %}Range {{ lim[1] }}–{{ lim[2] }}.</div></div>
+  <div class="hint">{{ hint }}{% if hint %} {% endif %}{{ '%g'|format(lim[1]) }}–{{ '%g'|format(lim[2]) }}.</div></div>
 {%- endmacro %}
-{% macro box(name, label, hint='') -%}
-  <label class="check"><input type="checkbox" name="{{ name }}" {% if cfg[name] %}checked{% endif %}><span>{{ label }}{% if hint %}<br><span class="hint">{{ hint }}</span>{% endif %}</span></label>
+{% macro switch(name, label, hint='') -%}
+  <label class="switch"><input type="checkbox" name="{{ name }}" {% if cfg[name] %}checked{% endif %}><span><b>{{ label }}</b>{% if hint %}<span>{{ hint }}</span>{% endif %}</span></label>
 {%- endmacro %}
+{% macro lines(name, label, hint='', height='') -%}
+  <div class="field"><label class="f" for="{{ name }}">{{ label }} <span class="lines" data-lines-for="{{ name }}"></span></label>
+  <textarea id="{{ name }}" name="{{ name }}" {% if height %}style="min-height:{{ height }}"{% endif %} data-lines>{{ cfg[name]|join('\n') }}</textarea>
+  {% if hint %}<div class="hint">{{ hint }}</div>{% endif %}</div>
+{%- endmacro %}
+{% macro tier(score) -%}{{ 'strong' if score >= 8 else 'good' if score >= 6 else 'look' }}{%- endmacro %}
+{% set jobs = digest.jobs or [] %}
+{% set funnel = digest.funnel or {} %}
+{% set scanned = funnel.values()|sum %}
 
-<header>
-  <h1>Job Digest</h1>
-  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Sign out</button></form>
-</header>
+{# ---------- top bar ---------- #}
+<div class="top"><div class="wrap">
+  <div class="bar">
+    <div class="brand"><span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span>Job Digest</div>
+    {% if cfg.paused %}<span class="pill off"><span class="dot"></span>Paused</span>{% else %}<span class="pill on"><span class="dot"></span>Active</span>{% endif %}
+    {% if status.pending %}<span class="pill"><span class="dot"></span>Run requested</span>{% endif %}
+    <span class="spacer"></span>
+    <form method="post" action="/app/run" class="inline" onsubmit="return confirm('Start a search now? It uses Apify and AI credit.')"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="primary" type="submit" {% if status.pending %}disabled{% endif %}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>Run now</button></form>
+    <form method="post" action="/app/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Resume' if cfg.paused else 'Pause' }}</button></form>
+    <form method="post" action="/app/logout" class="inline hide-sm"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost" type="submit" {% if user %}title="Signed in as {{ user }}"{% endif %}>Sign out</button></form>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab" role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button class="tab" role="tab" data-tab="leads">Leads<span class="count">{{ jobs|length }}</span></button>
+    <button class="tab" role="tab" data-tab="settings">Settings</button>
+  </nav>
+</div></div>
 
-{% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}{% endwith %}
-{% if cfg_error %}<div class="flash error">{{ cfg_error }}</div>{% endif %}
+<main class="wrap">
+{% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}
+  <div class="toast {{ cat }}" role="status">{{ m }}<button type="button" aria-label="Dismiss" onclick="this.parentNode.remove()">×</button></div>
+{% endfor %}{% endwith %}
+{% if cfg_error %}<div class="toast error">{{ cfg_error }}</div>{% endif %}
 
-<section class="card">
-  <div class="row" style="justify-content:space-between;margin-bottom:12px">
-    <h2 style="margin:0">Status {% if cfg.paused %}<span class="badge off">Paused</span>{% else %}<span class="badge on">Active</span>{% endif %}
-      {% if status.pending %}<span class="badge">Run requested</span>{% endif %}</h2>
-    <div class="row">
-      <form method="post" action="/pause"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Resume' if cfg.paused else 'Pause' }}</button></form>
-      <form method="post" action="/run" onsubmit="return confirm('Start a search now? It uses scraping and AI budget.')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" type="submit" {% if status.pending %}disabled{% endif %}>Run now</button></form>
+{# ================= OVERVIEW ================= #}
+<section id="tab-overview" role="tabpanel" class="stack">
+  {% if status.failed %}<div class="callout err">The last run started but didn't send an email. It may still be running, or it failed: check the Cloud Run job logs.</div>{% endif %}
+  {% if status.last_skip %}<div class="callout">Last skipped {{ status.last_skip.at }}: {{ status.last_skip.reason }}</div>{% endif %}
+
+  <div class="kpis">
+    <div class="kpi"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div><div class="s">every {{ cfg.interval_days }} day{{ 's' if cfg.interval_days != 1 }}</div></div>
+    <div class="kpi"><div class="k">Last run</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
+    <div class="kpi"><div class="k">Jobs emailed</div><div class="v">{{ status.seen }}</div><div class="s">remembered for 90 days</div></div>
+    <div class="kpi"><div class="k">Dropped by AI</div><div class="v">{{ status.rejected }}</div><div class="s">not re-checked for 30 days</div></div>
+    <div class="kpi"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(status.ai_spent) }}</div><div class="s">{{ cfg.ai_model.split('/')[-1] }}</div></div>
+  </div>
+
+  <div class="cols">
+    {% for kind, label, top_up in (('apify', 'Apify (scraping)', 'https://console.apify.com/billing'), ('openrouter', 'OpenRouter (AI)', 'https://openrouter.ai/settings/credits')) %}
+    {% set b = status.balances.get(kind) %}{% set alert = status.alerts.get(kind) %}
+    <div class="card">
+      <div class="card-head"><h2>{{ label }}</h2><span class="spacer"></span>
+        {% if alert in ('low', 'exhausted') %}<span class="pill {{ 'err' if alert == 'exhausted' else 'off' }}">{{ alert }}</span>{% endif %}
+        <a class="hint" href="{{ top_up }}" target="_blank" rel="noopener noreferrer">Top up ↗</a></div>
+      {% if b %}
+        {% set pct = (100 * b.remaining / b.limit) if b.limit else 0 %}
+        <div class="row" style="align-items:baseline"><span style="font-size:22px;font-weight:700">${{ '%.2f'|format(b.remaining) }}</span><span class="muted">left of ${{ '%.2f'|format(b.limit) }}</span></div>
+        {% set threshold = cfg['alert_' ~ kind ~ '_remaining_usd'] %}
+        <div class="meter {{ 'out' if b.remaining <= 0.01 else 'low' if b.remaining < threshold }}"><span style="width:{{ [[pct, 0]|max, 100]|min }}%"></span></div>
+        <div class="hint">{% if b.resets %}Resets {{ b.resets }}. {% endif %}Alert below ${{ '%.2f'|format(threshold) }}.</div>
+      {% else %}<div class="muted">Shown after the next run.</div>{% endif %}
     </div>
-  </div>
-  <div class="stats">
-    <div class="stat"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div></div>
-    <div class="stat"><div class="k">Last run</div><div class="v">{{ (status.last_attempt or 'never')|replace('T',' ')|replace('+00:00',' UTC') }}</div></div>
-    <div class="stat"><div class="k">Last email</div><div class="v">{{ status.last_sent or 'never' }}</div></div>
-    {% set ap = status.balances.apify %}{% set orb = status.balances.openrouter %}
-    <div class="stat"><div class="k">Apify left</div><div class="v">{% if ap %}${{ '%.2f'|format(ap.remaining) }} <span class="muted" style="font-weight:400;font-size:13px">of ${{ '%.2f'|format(ap.limit) }}{% if ap.resets %}, resets {{ ap.resets }}{% endif %}</span>{% else %}—{% endif %}
-      {% if status.alerts.apify in ('low','exhausted') %}<span class="badge off">{{ status.alerts.apify }}</span>{% endif %}</div></div>
-    <div class="stat"><div class="k">OpenRouter left</div><div class="v">{% if orb %}${{ '%.2f'|format(orb.remaining) }}{% else %}—{% endif %}
-      {% if status.alerts.openrouter in ('low','exhausted') %}<span class="badge off">{{ status.alerts.openrouter }}</span>{% endif %}</div></div>
-    <div class="stat"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(status.ai_spent) }}</div></div>
-    <div class="stat"><div class="k">Leads sent / AI-dropped</div><div class="v">{{ status.seen }} / {{ status.rejected }}</div></div>
-  </div>
-  {% if status.failed %}<p class="flash error" style="margin:12px 0 0">The last run started but did not send an email. It may still be running, or it failed — check the Cloud Run job logs.</p>{% endif %}
-  {% if status.balances.at %}<p class="hint">Balances as of the last run ({{ status.balances.at|replace('T',' ')|replace('+00:00',' UTC') }}). No spend caps: runs spend until a balance runs out, and you get an email when one is low or used up.</p>{% endif %}
-  {% if status.last_skip %}<p class="hint">Last skipped {{ status.last_skip.at }}: {{ status.last_skip.reason }}</p>{% endif %}
-</section>
-
-<section class="card">
-  <h2>Latest leads {% if digest.at %}<span class="muted" style="font-weight:400">· {{ digest.at|replace('T',' ')|replace('+00:00',' UTC') }} · {{ digest.candidates }} candidates after keyword filter</span>{% endif %}</h2>
-  {% for j in digest.jobs or [] %}
-    <div class="lead">
-      <div class="t">{% if j.ai %}<span class="fit">{{ j.ai.fit_score }}/10</span>{% endif %}<a href="{{ j.url }}" target="_blank" rel="noopener noreferrer">{{ j.title }}</a> — {{ j.company }}</div>
-      <div class="muted">{{ j.location }} · {{ (j.countries or [j.country])|join("/") }} · posted {{ j.date }}{% if j.salary %} · {{ j.salary }}{% endif %}{% if j.board %} · via {{ j.board }}{% endif %}</div>
-      {% if j.ai %}<div>{{ j.ai.summary }}</div><div class="muted">{{ j.ai.why }}</div>{% endif %}
-      <div>{% for f in j.flags %}<span class="chip">{{ f }}</span>{% endfor %}</div>
-    </div>
-  {% else %}
-    <p class="muted">No digest yet. Use Run now, or wait for the next scheduled run.</p>
-  {% endfor %}
-  {% for n in digest.notes or [] %}<p class="hint">{{ n }}</p>{% endfor %}
-  {% for e in digest.errors or [] %}<p class="hint" style="color:var(--err)">{{ e }}</p>{% endfor %}
-  {% if digest.funnel %}
-  <details style="margin-top:8px"><summary>Keyword filter ({{ digest.funnel.get('passed', 0) }} of {{ digest.funnel.values()|sum }} ads passed)</summary>
-    <p class="hint">Why the other ads were left out. A big count in one row can mean a lever is too strict.</p>
-    {% for reason, n in digest.funnel|dictsort(by='value', reverse=true) if reason != 'passed' %}<span class="chip">{{ reason }}: {{ n }}</span>{% endfor %}
-  </details>
-  {% endif %}
-  {% if digest.dropped %}
-  <details style="margin-top:8px"><summary>Dropped by AI ({{ digest.dropped|length }})</summary>
-    {% for d in digest.dropped %}<div class="lead"><a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> — {{ d.company }} ({{ d.country }})<div class="muted">{{ d.reason }} · fit {{ d.fit }}/10</div></div>{% endfor %}
-  </details>
-  {% endif %}
-</section>
-
-<form method="post" action="/settings" class="card">
-  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
-  <input type="hidden" name="paused" value="{{ 'on' if cfg.paused else '' }}">
-  <h2>Settings</h2>
-  <p class="hint" style="margin-top:-6px">Changes apply from the next run. Nothing redeploys.</p>
-
-  <h2 style="margin-top:20px">Schedule and email</h2>
-  <div class="grid">
-    {{ num('interval_days', 'Search every N days', 'Checked daily at 09:00 Berlin.') }}
-    {{ num('posted_within_days', 'Posted within (days)') }}
-    {{ num('max_email_jobs', 'Max jobs per email') }}
-    <div><label for="digest_title">Email title</label><input id="digest_title" type="text" name="digest_title" value="{{ cfg.digest_title }}" maxlength="60" required></div>
-    <div><label for="email_to">Send to</label><input id="email_to" type="email" name="email_to" value="{{ cfg.email_to }}" placeholder="{{ default_email }}">
-      <div class="hint">Empty uses {{ default_email }}.</div></div>
-  </div>
-
-  <h2 style="margin-top:20px">Search</h2>
-  <div class="grid">
-    <div><label for="keywords">Search keywords (one per line)</label><textarea id="keywords" name="keywords" style="min-height:120px">{{ cfg.keywords|join('\n') }}</textarea><div class="hint">Sent to the job boards. Up to 10.</div></div>
-    <div><label for="exclude_title_words">Skip titles or companies containing (one per line)</label>
-      <textarea id="exclude_title_words" name="exclude_title_words" style="min-height:120px">{{ cfg.exclude_title_words|join('\n') }}</textarea>
-      <div class="hint">Filtered by the scraper, so skipped ads cost nothing. Up to 30.</div></div>
-    <div>
-      {{ num('max_jobs_per_board', 'Max ads per board, per keyword', 'Scraped ads = this × keywords × boards; each costs about $0.0005.') }}
-      {{ num('apify_parallel_runs', 'Parallel scraper runs', 'Above 1, each keyword runs separately: much faster, but an ad matching two keywords is paid twice.') }}
-      {{ box('remote_only_search', 'Ask the boards for remote jobs only', 'Saves scraping on hybrid and office jobs; the AI still checks.') }}
-      {{ box('only_with_salary', 'Only ads that show a salary') }}
-    </div>
-  </div>
-  <label style="margin-top:14px">Countries</label>
-  <div class="countries">
-    {% for code, name in countries.items() %}<label class="check"><input type="checkbox" name="countries" value="{{ code }}" data-country="{{ code }}" {% if code in cfg.countries %}checked{% endif %}><span>{{ name }}</span></label>{% endfor %}
-  </div>
-  <div class="grid" style="margin-top:10px">
-    {% for code, name in countries.items() %}
-    {% set chosen = cfg.boards.get(code, boards[code][:2]) %}
-    <fieldset data-boards="{{ code }}" {% if code not in cfg.countries %}hidden{% endif %}><label>Job boards: {{ name }}</label>
-      {% for b in boards[code] %}<label class="check"><input type="checkbox" name="boards_{{ code }}" value="{{ b }}" {% if b in chosen %}checked{% endif %}><span>{{ board_names[b] }}{% if b == 'linkedin' %} <span class="hint">(slow)</span>{% elif b == 'stepstone' %} <span class="hint">(blocked with 403 in Dec 2026 tests)</span>{% endif %}</span></label>{% endfor %}
-    </fieldset>
     {% endfor %}
   </div>
-  <script>
-    document.querySelectorAll('[data-country]').forEach(function (box) {
-      box.addEventListener('change', function () {
-        var set = document.querySelector('[data-boards="' + box.dataset.country + '"]');
-        if (set) set.hidden = !box.checked;
-      });
-    });
-  </script>
 
-  <h2 style="margin-top:20px">Keyword pass</h2>
-  <p class="hint" style="margin-top:-6px">Free, instant rules that run before the AI. Words match whole words, any case.</p>
-  <div class="grid">
-    <div><label for="title_terms">Title must contain one of (one per line)</label>
-      <textarea id="title_terms" name="title_terms">{{ cfg.title_terms|join('\n') }}</textarea><div class="hint">Empty: any title.</div></div>
-    <div><label for="required_terms">Ad must mention one of (one per line)</label>
-      <textarea id="required_terms" name="required_terms">{{ cfg.required_terms|join('\n') }}</textarea><div class="hint">Empty: no requirement.</div></div>
-    <div><label for="skill_points">Skill points: <code>term, other term = points</code></label>
-      <textarea id="skill_points" name="skill_points" style="min-height:160px">{{ skill_text }}</textarea><div class="hint">Each line scores once if any of its terms appears.</div></div>
-    <div>
-      {{ num('prefilter_min_score', 'Points needed to reach the AI', 'Lower sends more ads to the AI.') }}
-      {{ num('keyword_min_score', 'Points needed when AI is off', 'Also used when the AI fails.') }}
+  <div class="card">
+    <div class="card-head"><h2>Last run</h2>{% if digest.at %}<span class="muted" data-when="{{ digest.at }}">{{ digest.at[:16]|replace('T', ' ') }} UTC</span>{% endif %}</div>
+    {% if digest.at %}
+      <div class="funnel">
+        <div class="step"><div class="n">{{ '{:,}'.format(scanned) if scanned else '—' }}</div><div class="l">ads scanned</div></div>
+        <div class="step"><div class="n">{{ '{:,}'.format(funnel.get('passed', 0)) if scanned else '—' }}</div><div class="l">passed keyword filter</div></div>
+        <div class="step"><div class="n">{{ digest.candidates }}</div><div class="l">new, unique jobs</div></div>
+        <div class="step"><div class="n">{{ (digest.dropped or [])|length }}</div><div class="l">dropped by AI</div></div>
+        <div class="step"><div class="n">{{ jobs|length }}</div><div class="l">emailed</div></div>
+      </div>
+      {% if scanned %}
+      <details style="margin-top:16px"><summary>Why ads were left out ({{ funnel.get('passed', 0) }} of {{ scanned }} ads passed)</summary>
+        <p class="hint">A very large count on one rule can mean it's too strict.</p>
+        {% set reasons = funnel|dictsort(by='value', reverse=true)|rejectattr(0, 'equalto', 'passed')|list %}
+        {% set top = reasons[0][1] if reasons else 1 %}
+        <div class="bars" style="margin-top:10px">
+          {% for reason, n in reasons %}<span>{{ reason }}</span><span class="track"><span style="width:{{ (100 * n / top)|round(1) }}%"></span></span><span class="num">{{ n }}</span>{% endfor %}
+        </div>
+      </details>
+      {% endif %}
+      {% if digest.notes or digest.errors %}
+      <details style="margin-top:12px" {% if digest.errors %}open{% endif %}><summary>Run notes ({{ (digest.notes or [])|length + (digest.errors or [])|length }})</summary>
+        {% for e in digest.errors or [] %}<p class="callout err" style="margin:8px 0">{{ e }}</p>{% endfor %}
+        {% for n in digest.notes or [] %}<p class="hint" style="margin:6px 0">{{ n }}</p>{% endfor %}
+      </details>
+      {% endif %}
+    {% else %}<p class="muted">No run yet. Press Run now, or wait for the next scheduled run.</p>{% endif %}
+  </div>
+</section>
+
+{# ================= LEADS ================= #}
+<section id="tab-leads" role="tabpanel" hidden>
+  <div class="card">
+    {% set strong = jobs|selectattr('ai')|selectattr('ai.fit_score', 'ge', 8)|list|length %}
+    {% set good = jobs|selectattr('ai')|selectattr('ai.fit_score', 'ge', 6)|list|length - strong %}
+    <div class="toolbar">
+      <div class="seg" role="group" aria-label="Fit">
+        <button type="button" data-filter="all" aria-pressed="true">All {{ jobs|length }}</button>
+        <button type="button" data-filter="strong" aria-pressed="false">Strong {{ strong }}</button>
+        <button type="button" data-filter="good" aria-pressed="false">Good {{ good }}</button>
+        <button type="button" data-filter="look" aria-pressed="false">Worth a look {{ jobs|length - strong - good }}</button>
+      </div>
+      <label class="search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+        <input type="search" id="lead-search" placeholder="Search title, company, skills…" aria-label="Search leads"></label>
+    </div>
+    <div id="leads">
+    {% for j in jobs %}
+      {% set fit = j.ai.fit_score if j.ai else none %}
+      <article class="lead" data-tier="{{ tier(fit) if fit is not none else 'look' }}" data-text="{{ (j.title ~ ' ' ~ j.company ~ ' ' ~ j.location ~ ' ' ~ (j.ai.summary if j.ai else '') ~ ' ' ~ (j.reasons or [])|join(' '))|lower }}">
+        <div class="fit {{ tier(fit) if fit is not none }}">{{ fit if fit is not none else '–' }}<small>/10</small></div>
+        <div>
+          <div class="t"><a href="{{ j.url }}" target="_blank" rel="noopener noreferrer">{{ j.title }}</a></div>
+          <div class="meta">{{ j.company }} · <span title="{{ j.location }}">{{ j.location|truncate(60, true, '…') }}</span> · {% for c in j.countries or [j.country] %}{{ c|flag }}{% endfor %}
+            · <span data-when="{{ j.date }}">{{ j.date }}</span>{% if j.salary %} · {{ j.salary }}{% endif %}{% if j.board %} · {{ j.board.split(':')[0] }}{% endif %}</div>
+          {% if j.ai %}<div class="sum">{{ j.ai.summary }}</div><div class="why">{{ j.ai.why }}</div>{% endif %}
+          {% if j.flags %}<div>{% for f in j.flags %}<span class="chip {{ 'warn' if f.startswith(('Confirm', 'Not AI', 'Clearance', 'Needs')) }}">{{ f }}</span>{% endfor %}</div>{% endif %}
+        </div>
+      </article>
+    {% else %}
+      <div class="empty">No leads yet. They appear here after a run.</div>
+    {% endfor %}
+    </div>
+    <div class="empty" id="no-match" hidden>No leads match.</div>
+  </div>
+  {% if digest.dropped %}
+  <div class="card"><details><summary>Dropped by the AI ({{ digest.dropped|length }})</summary>
+    <div style="margin-top:10px">{% for d in digest.dropped|sort(attribute='fit', reverse=true) %}
+      <div class="drop"><span class="fit {{ tier(d.fit) }}" style="width:34px;height:34px;font-size:13px;border-radius:8px">{{ d.fit }}</span>
+        <div><a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> <span class="muted">· {{ d.company }} · {{ d.country }}</span><div class="hint" style="margin:0">{{ d.reason }}</div></div></div>
+    {% endfor %}</div>
+  </details></div>
+  {% endif %}
+</section>
+
+{# ================= SETTINGS ================= #}
+<section id="tab-settings" role="tabpanel" hidden>
+<form method="post" action="/app/settings" id="settings-form" class="settings">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
+  <input type="hidden" name="paused" value="{{ 'on' if cfg.paused else '' }}">
+  <nav class="subnav">
+    <a href="#schedule">Schedule & email</a><a href="#search">Search</a><a href="#keyword-pass">Keyword filter</a>
+    <a href="#filters">Hard filters</a><a href="#ai">AI review</a><a href="#alerts">Alerts</a><a href="#profile">Profile</a><a href="#danger">Reset</a>
+  </nav>
+  <div class="stack">
+    <div class="card section" id="schedule">
+      <div class="card-head"><h2>Schedule & email</h2><p class="hint">Changes apply from the next run. Nothing redeploys.</p></div>
+      <div class="fields">
+        {{ num('interval_days', 'Search every N days', 'Checked daily at 09:00.') }}
+        {{ num('posted_within_days', 'Posted within (days)') }}
+        {{ num('max_email_jobs', 'Max jobs per email') }}
+        <div class="field"><label class="f" for="digest_title">Email title</label><input id="digest_title" type="text" name="digest_title" value="{{ cfg.digest_title }}" maxlength="60" required></div>
+        <div class="field"><label class="f" for="email_to">Send to</label><input id="email_to" type="email" name="email_to" value="{{ cfg.email_to }}" placeholder="{{ default_email }}">
+          <div class="hint">Empty uses the default address.</div></div>
+      </div>
+    </div>
+
+    <div class="card section" id="search">
+      <div class="card-head"><h2>Search</h2></div>
+      <label class="f" id="countries-label">Countries</label>
+      <div class="ms" data-ms>
+        <div class="ms-control" data-ms-control>
+          <span data-ms-chips></span>
+          <input class="ms-search" type="text" placeholder="Add a country…" aria-labelledby="countries-label" autocomplete="off" data-ms-search>
+        </div>
+        <div class="ms-panel" data-ms-panel>
+          {% for code, name in countries|dictsort(by='value') %}
+          <label class="ms-opt" data-name="{{ name|lower }} {{ code|lower }}"><input type="checkbox" name="countries" value="{{ code }}" data-country="{{ code }}" data-label="{{ code|flag }} {{ name }}" {% if code in cfg.countries %}checked{% endif %}>{{ code|flag }} {{ name }}</label>
+          {% endfor %}
+          <div class="ms-none" hidden data-ms-none>No country matches.</div>
+        </div>
+      </div>
+      <div class="hint">Job boards for each chosen country are below. Free sources (Arbeitnow) cost nothing; the rest use Apify credit.</div>
+      <div class="boards" data-boards-table>
+        {% for code, name in countries|dictsort(by='value') %}
+        {% set chosen = cfg.boards.get(code, boards[code][:2]) %}
+        <div class="brow" data-boards="{{ code }}" {% if code not in cfg.countries %}hidden{% endif %}>
+          <div class="c">{{ code|flag }} {{ name }}</div>
+          <div class="toggles">{% for b in boards[code] %}<label class="tg" title="{{ board_names[b] }}"><input type="checkbox" name="boards_{{ code }}" value="{{ b }}" {% if b in chosen %}checked{% endif %}><span>{{ short[b] }}{% if b == 'arbeitnow' %} <span class="free">· free</span>{% elif b == 'linkedin' %} <span class="free">· slow</span>{% endif %}</span></label>{% endfor %}</div>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="fields" style="margin-top:18px">
+        {{ lines('keywords', 'Search keywords', 'One per line, up to 10. Sent to the job boards.', '110px') }}
+        {{ lines('exclude_title_words', 'Skip titles containing', 'One per line. Skipped by the scraper, so they cost nothing.', '110px') }}
+      </div>
+      <div class="fields" style="margin-top:16px">
+        {{ num('max_jobs_per_board', 'Max ads per board, per keyword', 'About $0.0006 per ad.') }}
+        {{ num('apify_parallel_runs', 'Parallel scraper runs', 'Above 1, each keyword runs separately: much faster.') }}
+      </div>
+      <div style="margin-top:8px">
+        {{ switch('remote_only_search', 'Ask the boards for remote jobs only', 'Saves scraping hybrid and office jobs; the AI still checks.') }}
+        {{ switch('only_with_salary', 'Only ads that show a salary') }}
+      </div>
+    </div>
+
+    <div class="card section" id="keyword-pass">
+      <div class="card-head"><h2>Keyword filter</h2><p class="hint">Free, instant rules that run before the AI. Whole words, any case; "argo cd" also finds "argocd".</p></div>
+      <div class="fields">
+        {{ lines('title_terms', 'Title must contain one of', 'Empty: any title.') }}
+        {{ lines('required_terms', 'Ad must mention one of', 'Empty: no requirement.') }}
+      </div>
+      <div class="fields" style="margin-top:16px">
+        <div class="field"><label class="f" for="skill_points">Skill points <code>term, other term = points</code></label>
+          <textarea id="skill_points" name="skill_points" style="min-height:150px">{{ skill_text }}</textarea><div class="hint">Each line scores once if any of its terms appears.</div></div>
+        <div>
+          {{ num('prefilter_min_score', 'Points needed to reach the AI', 'Lower sends more ads to the AI.') }}
+          <div style="height:12px"></div>
+          {{ num('keyword_min_score', 'Points needed when AI is off', 'Also used if the AI fails.') }}
+        </div>
+      </div>
+    </div>
+
+    <div class="card section" id="filters">
+      <div class="card-head"><h2>Hard filters</h2></div>
+      {{ switch('require_english_ad', 'Ad must be written in English') }}
+      {{ switch('require_fully_remote', 'Must be fully remote', 'Drops hybrid, set office days and 30%+ travel.') }}
+      {{ switch('exclude_language_required', "Drop if it needs a language I don't speak", 'Uses the languages in your profile. "German is a plus" stays in.') }}
+      {{ switch('exclude_clearance', 'Drop if security clearance is required', 'Basic checks like BPSS are not treated as clearance.') }}
+      {{ switch('exclude_contract', 'Drop contract and freelance roles', 'Off: kept and labelled "Contract role".') }}
+    </div>
+
+    <div class="card section" id="ai">
+      <div class="card-head"><h2>AI review</h2></div>
+      {{ switch('ai_enabled', 'Use AI to review ads', 'Reads every ad that passes the keyword filter against your profile.') }}
+      <div class="fields" style="margin-top:10px">
+        <div class="field"><label class="f" for="ai_model">OpenRouter model</label>
+          <input id="ai_model" type="text" name="ai_model" value="{{ cfg.ai_model }}" list="models" spellcheck="false" required>
+          <datalist id="models">{% for m in models %}<option value="{{ m }}">{% endfor %}</datalist>
+          <div class="hint">{{ price or 'Price unknown.' }} Only models with structured output.</div></div>
+        <div class="field"><label class="f" for="ai_reasoning_effort">Reasoning effort</label>
+          <select id="ai_reasoning_effort" name="ai_reasoning_effort">{% for e in efforts %}<option value="{{ e }}" {% if e == cfg.ai_reasoning_effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
+          <div class="hint">Higher is slower and costs more.</div></div>
+        {{ num('ai_min_fit', 'Minimum fit score', 'Below this, the AI drops the ad.') }}
+        {{ num('ai_max_jobs', 'Max ads reviewed per run') }}
+      </div>
+    </div>
+
+    <div class="card section" id="alerts">
+      <div class="card-head"><h2>Balance alerts</h2><p class="hint">No spend caps. You get one email when a balance drops below its level, and one when it runs out.</p></div>
+      <div class="fields">
+        {{ num('alert_apify_remaining_usd', 'Apify: alert below ($)', '', '0.01') }}
+        {{ num('alert_openrouter_remaining_usd', 'OpenRouter: alert below ($)', 'Shared with your other projects.', '0.01') }}
+      </div>
+    </div>
+
+    <div class="card section" id="profile">
+      <div class="card-head"><h2>Your profile</h2><p class="hint">What the AI matches every ad against: skills, level, languages and hard requirements.</p></div>
+      <textarea name="candidate_profile" aria-label="Profile" style="min-height:240px;font-family:inherit;font-size:14px">{{ cfg.candidate_profile }}</textarea>
+    </div>
+
+    <div class="card section" id="danger">
+      <div class="card-head"><h2>Reset</h2></div>
+      <div class="row"><span class="muted">Put every setting back to the built-in defaults.</span><span class="spacer"></span>
+        <button class="danger" type="submit" formaction="/app/reset" formnovalidate onclick="return confirm('Reset every setting to its default?')">Reset to defaults</button></div>
     </div>
   </div>
 
-  <h2 style="margin-top:20px">Hard filters</h2>
-  <div class="grid">
-    <div>
-      {{ box('require_english_ad', 'Ad must be written in English') }}
-      {{ box('require_fully_remote', 'Must be fully remote', 'Drops ads with regular office days.') }}
-      {{ box('exclude_language_required', 'Drop if it needs a language I do not speak', 'Uses the languages in your profile.') }}
-    </div>
-    <div>
-      {{ box('exclude_clearance', 'Drop if security clearance is required') }}
-      {{ box('exclude_contract', 'Drop contract / freelance roles', 'Off: kept and labelled "Contract role".') }}
-    </div>
-  </div>
-
-  <h2 style="margin-top:20px" id="ai">AI review</h2>
-  <div class="grid">
-    <div>{{ box('ai_enabled', 'Use AI to review ads') }}</div>
-    <div><label for="ai_model">OpenRouter model</label>
-      <input id="ai_model" type="text" name="ai_model" value="{{ cfg.ai_model }}" list="models" spellcheck="false" required>
-      <datalist id="models">{% for m in models %}<option value="{{ m }}">{% endfor %}</datalist>
-      <div class="hint">{{ price or 'Price unknown.' }} Only models with structured output.</div></div>
-    <div><label for="ai_reasoning_effort">Reasoning effort</label>
-      <select id="ai_reasoning_effort" name="ai_reasoning_effort">{% for e in efforts %}<option value="{{ e }}" {% if e == cfg.ai_reasoning_effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
-      <div class="hint">Higher is slower and costs more.</div></div>
-    {{ num('ai_min_fit', 'Minimum fit score (0–10)', 'Below this, the AI drops the ad.') }}
-    {{ num('ai_max_jobs', 'Max ads reviewed per run') }}
-  </div>
-
-  <h2 style="margin-top:20px">Balance alerts (USD)</h2>
-  <p class="hint" style="margin-top:-6px">No spend caps. You get one email when a balance drops below its level, and one when it runs out.</p>
-  <div class="grid">
-    {{ num('alert_apify_remaining_usd', 'Alert when Apify balance is below', '', '0.01') }}
-    {{ num('alert_openrouter_remaining_usd', 'Alert when OpenRouter credit is below', 'Shared with your other projects.', '0.01') }}
-  </div>
-
-  <h2 style="margin-top:20px">Your profile (what the AI matches against)</h2>
-  <textarea name="candidate_profile" style="min-height:240px">{{ cfg.candidate_profile }}</textarea>
-
-  <div class="sticky row" style="justify-content:space-between">
+  <div class="savebar" id="savebar" role="region" aria-label="Unsaved changes">
+    <span>Unsaved changes</span>
+    <button class="ghost" type="button" id="discard">Discard</button>
     <button class="primary" type="submit">Save settings</button>
-    <button class="danger" type="submit" formaction="/reset" formnovalidate onclick="return confirm('Reset every setting to its default?')">Reset to defaults</button>
   </div>
 </form>
-</div></body></html>
+</section>
+</main>
+
+<script>
+(function () {
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  /* ---- tabs (hash-based: #leads, #settings, or a settings section like #ai) ---- */
+  var tabs = $$('[data-tab]');
+  function show(name, scrollTo) {
+    tabs.forEach(function (t) { t.setAttribute('aria-selected', t.dataset.tab === name); });
+    ['overview', 'leads', 'settings'].forEach(function (n) { $('#tab-' + n).hidden = n !== name; });
+    if (scrollTo) { var el = document.getElementById(scrollTo); if (el) el.scrollIntoView(); } else window.scrollTo(0, 0);
+  }
+  function route() {
+    var h = location.hash.slice(1);
+    if (h === 'leads' || h === 'overview') show(h);
+    else if (h === 'settings') show('settings');
+    else if (h && document.getElementById(h) && $('#tab-settings').contains(document.getElementById(h))) show('settings', h);
+    else show('overview');
+  }
+  tabs.forEach(function (t) { t.addEventListener('click', function () { history.replaceState(null, '', '#' + t.dataset.tab); show(t.dataset.tab); }); });
+  window.addEventListener('hashchange', route);
+  route();
+
+  /* ---- relative dates ---- */
+  var rtf = window.Intl && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }) : null;
+  $$('[data-when]').forEach(function (el) {
+    var v = el.dataset.when; if (!v || !rtf) return;
+    var d = new Date(v.length === 10 ? v + 'T12:00:00Z' : v); if (isNaN(d)) return;
+    var days = Math.round((d - new Date()) / 86400000);
+    el.title = v.replace('T', ' ');
+    if (v.length === 10) el.textContent = rtf.format(days, 'day');
+    else if (Math.abs(days) < 1) el.textContent = rtf.format(Math.round((d - new Date()) / 3600000), 'hour');
+    else el.textContent = rtf.format(days, 'day');
+  });
+
+  /* ---- leads filter ---- */
+  var tier = 'all', leads = $$('#leads .lead'), search = $('#lead-search');
+  function filter() {
+    var q = (search.value || '').toLowerCase().trim(), shown = 0;
+    leads.forEach(function (l) {
+      var ok = (tier === 'all' || l.dataset.tier === tier) && (!q || l.dataset.text.indexOf(q) !== -1);
+      l.hidden = !ok; if (ok) shown++;
+    });
+    $('#no-match').hidden = shown > 0 || !leads.length;
+  }
+  $$('[data-filter]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      tier = b.dataset.filter;
+      $$('[data-filter]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
+      filter();
+    });
+  });
+  if (search) search.addEventListener('input', filter);
+
+  /* ---- settings sub-nav highlight ---- */
+  var links = $$('.subnav a');
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        if (e.isIntersecting) links.forEach(function (a) { a.classList.toggle('active', a.getAttribute('href') === '#' + e.target.id); });
+      });
+    }, { rootMargin: '-130px 0px -60% 0px' });
+    $$('.section').forEach(function (s) { io.observe(s); });
+  }
+
+  /* ---- country multiselect ---- */
+  var ms = $('[data-ms]');
+  if (ms) {
+    var panel = $('[data-ms-panel]', ms), chips = $('[data-ms-chips]', ms), input = $('[data-ms-search]', ms), none = $('[data-ms-none]', ms);
+    var opts = $$('.ms-opt', ms);
+    panel.hidden = true;
+    function boxes() { return $$('input[name=countries]', ms); }
+    function syncRows() {
+      boxes().forEach(function (b) { var row = $('[data-boards="' + b.value + '"]'); if (row) row.hidden = !b.checked; });
+    }
+    function render() {
+      chips.innerHTML = '';
+      boxes().filter(function (b) { return b.checked; }).forEach(function (b) {
+        var c = document.createElement('span'); c.className = 'ms-chip'; c.textContent = b.dataset.label;
+        var x = document.createElement('button'); x.type = 'button'; x.setAttribute('aria-label', 'Remove ' + b.dataset.label); x.textContent = '×';
+        x.addEventListener('click', function (ev) { ev.stopPropagation(); b.checked = false; b.dispatchEvent(new Event('change', { bubbles: true })); });
+        c.appendChild(x); chips.appendChild(c);
+      });
+      syncRows();
+    }
+    var hl = -1;
+    function visible() { return opts.filter(function (o) { return !o.hidden; }); }
+    function highlight(i) { var v = visible(); opts.forEach(function (o) { o.classList.remove('hl'); }); hl = Math.max(-1, Math.min(i, v.length - 1)); if (hl >= 0) { v[hl].classList.add('hl'); v[hl].scrollIntoView({ block: 'nearest' }); } }
+    function filterOpts() {
+      var q = input.value.toLowerCase().trim();
+      opts.forEach(function (o) { o.hidden = q && o.dataset.name.indexOf(q) === -1; });
+      none.hidden = visible().length > 0; highlight(q ? 0 : -1);
+    }
+    function open() { panel.hidden = false; }
+    function close() { panel.hidden = true; input.value = ''; filterOpts(); }
+    $('[data-ms-control]', ms).addEventListener('click', function () { input.focus(); open(); });
+    input.addEventListener('focus', open);
+    input.addEventListener('input', function () { open(); filterOpts(); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); open(); highlight(hl + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); highlight(hl - 1); }
+      else if (e.key === 'Enter') { e.preventDefault(); var v = visible()[hl]; if (v) { var b = $('input', v); b.checked = !b.checked; b.dispatchEvent(new Event('change', { bubbles: true })); input.value = ''; filterOpts(); } }
+      else if (e.key === 'Escape') { close(); input.blur(); }
+      else if (e.key === 'Backspace' && !input.value) { var on = boxes().filter(function (b) { return b.checked; }); var last = on[on.length - 1]; if (last) { last.checked = false; last.dispatchEvent(new Event('change', { bubbles: true })); } }
+    });
+    document.addEventListener('click', function (e) { if (!ms.contains(e.target)) close(); });
+    ms.addEventListener('change', render);
+    render();
+  }
+
+  /* ---- line counts on list fields ---- */
+  $$('[data-lines]').forEach(function (t) {
+    var out = $('[data-lines-for="' + t.id + '"]');
+    function count() { var n = t.value.split('\n').filter(function (l) { return l.trim(); }).length; out.textContent = n ? n + (n === 1 ? ' item' : ' items') : ''; }
+    t.addEventListener('input', count); count();
+  });
+
+  /* ---- unsaved-changes bar ---- */
+  var form = $('#settings-form'), bar = $('#savebar');
+  if (form) {
+    var snapshot = function () { return new URLSearchParams(new FormData(form)).toString(); };
+    var initial = snapshot(), dirty = false, submitting = false;
+    var check = function () { dirty = snapshot() !== initial; bar.classList.toggle('show', dirty); };
+    form.addEventListener('input', check); form.addEventListener('change', check);
+    form.addEventListener('submit', function () { submitting = true; });
+    $('#discard').addEventListener('click', function () { form.reset(); if (ms) ms.dispatchEvent(new Event('change')); $$('[data-lines]').forEach(function (t) { t.dispatchEvent(new Event('input')); }); check(); });
+    window.addEventListener('beforeunload', function (e) { if (dirty && !submitting) { e.preventDefault(); e.returnValue = ''; } });
+  }
+})();
+</script>
+</body></html>

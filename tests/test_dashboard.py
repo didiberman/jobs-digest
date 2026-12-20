@@ -82,18 +82,18 @@ class DashboardTests(unittest.TestCase):
         return self.store['cfg']
 
     def login(self):
-        r = self.c.post('/login', data={'password': PASSWORD})
+        r = self.c.post('/app/login', data={'password': PASSWORD})
         self.assertEqual(r.status_code, 302)
         with self.c.session_transaction() as s:
             return s['csrf']
 
     def test_requires_login(self):
-        self.assertEqual(self.c.get('/').headers['Location'], '/login')
+        self.assertEqual(self.c.get('/app').headers['Location'], '/app/login')
 
     def test_wrong_password_and_lockout(self):
         for _ in range(5):
-            self.assertEqual(self.c.post('/login', data={'password': 'nope'}).status_code, 401)
-        self.assertEqual(self.c.post('/login', data={'password': PASSWORD}).status_code, 429)
+            self.assertEqual(self.c.post('/app/login', data={'password': 'nope'}).status_code, 401)
+        self.assertEqual(self.c.post('/app/login', data={'password': PASSWORD}).status_code, 429)
 
     def test_login_through_proxy_with_browser_origins(self):
         # Through the Cloudflare Worker: Host is the run.app URL, X-Forwarded-Host is the public domain.
@@ -101,19 +101,21 @@ class DashboardTests(unittest.TestCase):
         for origin in ('https://jobs.example.com', 'null', None):
             self.c.delete_cookie('__Host-jobs')
             hdrs = dict(proxy, **({'Origin': origin} if origin else {}))
-            r = self.c.post('/login', data={'password': PASSWORD}, headers=hdrs)
+            r = self.c.post('/app/login', data={'password': PASSWORD}, headers=hdrs)
             self.assertEqual(r.status_code, 302, origin)
-            csrf = self.c.get('/', headers=hdrs)
+            csrf = self.c.get('/app', headers=hdrs)
             self.assertEqual(csrf.status_code, 200, origin)
 
     def test_missing_hash_never_logs_in(self):
         self.secrets.clear()
-        self.assertEqual(self.c.post('/login', data={'password': ''}).status_code, 401)
+        self.assertEqual(self.c.post('/app/login', data={'password': ''}).status_code, 401)
 
     def test_dashboard_renders(self):
         self.login()
-        body = self.c.get('/').get_data(as_text=True)
+        body = self.c.get('/app').get_data(as_text=True)
         self.assertIn('Save settings', body)
+        self.assertIn('data-ms', body)                        # country dropdown
+        self.assertIn('value="GB" data-country="GB"', body)
         self.assertIn('mistral-5-flash', body)
 
     def test_dashboard_shows_keyword_filter_counts(self):
@@ -121,17 +123,18 @@ class DashboardTests(unittest.TestCase):
                   'funnel': {'passed': 3, 'title': 120, 'not English': 40}}
         self.d.read_json.side_effect = lambda name: digest if name == 'digest.json' else {}
         self.login()
-        body = self.c.get('/').get_data(as_text=True)
+        body = self.c.get('/app').get_data(as_text=True)
         self.assertIn('3 of 163 ads passed', body)
-        self.assertLess(body.index('title: 120'), body.index('not English: 40'))
+        self.assertLess(body.index('<span>title</span>'), body.index('<span>not English</span>'))
+        self.assertIn('<span class="num">120</span>', body)
 
     def test_post_without_csrf_rejected(self):
         self.login()
-        self.assertEqual(self.c.post('/pause').status_code, 403)
+        self.assertEqual(self.c.post('/app/pause').status_code, 403)
 
     def test_cross_origin_rejected(self):
         csrf = self.login()
-        r = self.c.post('/pause', data={'csrf': csrf}, headers={'Origin': 'https://evil.example'})
+        r = self.c.post('/app/pause', data={'csrf': csrf}, headers={'Origin': 'https://evil.example'})
         self.assertEqual(r.status_code, 403)
 
     def test_save_settings_round_trip(self):
@@ -145,7 +148,7 @@ class DashboardTests(unittest.TestCase):
             form[name] = str(config.DEFAULTS[name])
         form['ai_min_fit'] = '7'
         form['exclude_title_words'] = 'junior\r\nPraktikum\r\n'
-        r = self.c.post('/settings', data=form)
+        r = self.c.post('/app/settings', data=form)
         self.assertEqual(r.status_code, 302)
         cfg = self.store['cfg']
         self.assertEqual(cfg['countries'], ['GB'])
@@ -163,13 +166,13 @@ class DashboardTests(unittest.TestCase):
 
     def test_unknown_model_not_saved(self):
         csrf = self.login()
-        r = self.c.post('/settings', data={'csrf': csrf, 'ai_model': 'nobody/nothing'})
+        r = self.c.post('/app/settings', data={'csrf': csrf, 'ai_model': 'nobody/nothing'})
         self.assertEqual(r.status_code, 302)
         self.assertNotIn('cfg', self.store)
 
     def test_pause_toggle(self):
         csrf = self.login()
-        self.c.post('/pause', data={'csrf': csrf})
+        self.c.post('/app/pause', data={'csrf': csrf})
         self.assertTrue(self.store['cfg']['paused'])
 
 
@@ -201,12 +204,12 @@ class CloudflareAccessTests(unittest.TestCase):
     def status(self, token=None, cookie=False):
         if cookie and token:
             self.c.set_cookie('CF_Authorization', token)
-            return self.c.get('/login').status_code
-        return self.c.get('/login', headers={'Cf-Access-Jwt-Assertion': token} if token else {}).status_code
+            return self.c.get('/app/login').status_code
+        return self.c.get('/app/login', headers={'Cf-Access-Jwt-Assertion': token} if token else {}).status_code
 
-    def test_allowed_email_gets_to_the_password_page(self):
-        self.assertEqual(self.status(self.token()), 200)
-        self.assertEqual(self.status(self.token(email='ME@example.com'), cookie=True), 200)
+    def test_allowed_email_skips_the_password(self):
+        self.assertEqual(self.status(self.token()), 302)       # /app/login -> /app: no password with Google login
+        self.assertEqual(self.status(self.token(email='ME@example.com'), cookie=True), 302)
 
     def test_everything_else_is_refused(self):
         self.assertEqual(self.status(), 403)                                   # no token: the run.app URL directly
@@ -219,9 +222,30 @@ class CloudflareAccessTests(unittest.TestCase):
     def test_health_check_stays_open(self):
         self.assertEqual(self.c.get('/healthz').status_code, 200)
 
+    def test_entry_page_is_public_and_leads_to_the_guarded_app(self):
+        r = self.c.get('/')
+        self.assertEqual(r.status_code, 200)
+        body = r.get_data(as_text=True)
+        self.assertIn('Continue with Google', body)
+        self.assertIn('href="/app"', body)
+        self.assertNotIn('Job Digest', body)                    # says nothing about what is behind it
+
+    def test_dashboard_opens_with_google_login_only(self):
+        cfg = config.validate({})
+        with patch.object(self.d.config, 'load', return_value=(cfg, 1, None)), patch.object(self.d, 'read_json', return_value={}), \
+                patch.object(self.d, 'bucket', return_value=MagicMock()), patch.object(self.d, 'openrouter_models', return_value={}):
+            r = self.c.get('/app', headers={'Cf-Access-Jwt-Assertion': self.token()})
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('Signed in as me@example.com', r.get_data(as_text=True))
+            with self.c.session_transaction() as sess:
+                csrf = sess['csrf']
+            out = self.c.post('/app/logout', data={'csrf': csrf}, headers={'Cf-Access-Jwt-Assertion': self.token()})
+            self.assertEqual(out.headers['Location'], '/cdn-cgi/access/logout')
+
     def test_off_when_not_configured(self):
         with patch.object(self.d, 'ACCESS_TEAM', ''):
-            self.assertEqual(self.status(), 200)
+            self.assertEqual(self.status(), 200)                  # the password page
+            self.assertEqual(self.c.get('/').headers['Location'], '/app')
 
 
 if __name__ == '__main__': unittest.main()
