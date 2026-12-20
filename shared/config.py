@@ -86,7 +86,7 @@ DEFAULTS = {
     'keyword_min_score': 7,
     'prefilter_min_score': 4,
     'ai_enabled': True,
-    'ai_model': '~moonshotai/kimi-pro-latest',
+    'ai_model': 'mistralai/mistral-5-flash',
     'ai_reasoning_effort': 'low',
     'ai_min_fit': 5,
     'ai_max_jobs': 60,

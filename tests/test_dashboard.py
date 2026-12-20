@@ -68,7 +68,7 @@ class DashboardTests(unittest.TestCase):
         self.secrets = {'/secrets/dashboard-password/value': password_hash(PASSWORD)}
         patch.object(self.d, 'read_secret', side_effect=lambda p: self.secrets.get(p, '')).start()
         patch.object(self.d.time, 'sleep').start()
-        patch.object(self.d, 'openrouter_models', return_value={'~moonshotai/kimi-pro-latest': {}, 'x/y': {}}).start()
+        patch.object(self.d, 'openrouter_models', return_value={'mistralai/mistral-5-flash': {}, '~moonshotai/kimi-pro-latest': {}, 'x/y': {}}).start()
         patch.object(self.d.config, 'load', side_effect=lambda b: (config.validate(self.store.get('cfg', {})), 7, None)).start()
         patch.object(self.d.config, 'save', side_effect=self.fake_save).start()
         patch.object(self.d, 'read_json', return_value={}).start()
@@ -113,7 +113,7 @@ class DashboardTests(unittest.TestCase):
         self.login()
         body = self.c.get('/').get_data(as_text=True)
         self.assertIn('Save settings', body)
-        self.assertIn('kimi-pro-latest', body)
+        self.assertIn('mistral-5-flash', body)
 
     def test_dashboard_shows_keyword_filter_counts(self):
         digest = {'at': '2026-12-20T09:00:00+00:00', 'candidates': 3, 'jobs': [],

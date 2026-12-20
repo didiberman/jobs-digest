@@ -9,7 +9,7 @@ It works for any kind of job: platform engineering, product design, data science
 - **Any of 35 countries:** LinkedIn and Indeed everywhere, plus Reed (UK), Dice (US), SEEK (AU/NZ), StepStone, XING, Welcome to the Jungle, and six remote-only boards.
 - **AI that reads the ads for you:** it checks whether a job is really remote, whether you can do it from your country, whether it needs a language you don't speak or a security clearance, and how well it fits you (0–10). Then it explains why in one line.
 - **Never the same job twice:** it remembers what you've seen, across boards and countries.
-- **Cheap to run:** about $1 per run at default settings, with email alerts before an account runs dry.
+- **Cheap to run:** about $0.40 per run at default settings (almost all of it scraping; the AI review is about 3 cents), with email alerts before an account runs dry.
 - **Deploys itself:** push to `main` and GitHub Actions rebuilds only the part you changed, with no cloud keys stored in GitHub.
 
 > 🤖 **Setting this up with an AI coding agent?** Point it at this file. [Set it up](#set-it-up) is written as a runbook: it lists what to ask you, in order, and the exact commands to run.
@@ -34,7 +34,7 @@ A run goes through four steps, each narrowing the ads down further:
 
 1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. The remote boards return the same worldwide ads whatever the country, so they are searched once per run, not once per country. If a run is cut short, whatever it collected is still used.
 2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. Ads the job board marks hybrid or on-site, ads that ask for set office days or heavy travel (30%+), ads limited to countries or regions you aren't searching, and anything older than your window are dropped too. Language and clearance rules only drop hard requirements: "German is a plus" stays in, and a basic BPSS check isn't treated as a clearance. The dashboard shows how many ads each rule dropped, so you can see when a rule is too strict.
-3. **AI review.** Every ad that's left is read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `~moonshotai/kimi-pro-latest`). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
+3. **AI review.** Every ad that's left is read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `mistralai/mistral-5-flash`, see [Choosing a model](#choosing-a-model)). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
 4. **Email.** The survivors are grouped into *Strong*, *Good* and *Worth a look*, each with a one-line summary, small fact chips (✓ Fully remote, Permanent, Senior, £90k) and at most two things to check.
 
 **It remembers.** Jobs you were emailed aren't sent again for 90 days, and jobs the AI rejected aren't paid for again for 30 days. A job counts as the same when company and title match, whichever board or country it came from.
@@ -67,10 +67,23 @@ There are **no spend caps**: a run spends what it needs, limited only by each ac
 | What | Rough cost |
 | --- | --- |
 | Apify scraping | about $0.0006 per ad scraped (≈ $0.60 for 1,000 ads) |
-| AI review | about $0.004–0.007 per ad reviewed (default model, low reasoning effort) |
+| AI review | about $0.0004 per ad reviewed with the default model (≈ 3 cents for 60 ads); larger models cost 10–20× more |
 | Google Cloud | Cloud Run, Scheduler, Storage, Secret Manager, Cloud Build: cents per month, mostly within free tiers |
 
 Scraped ads ≈ *ads per board* × *keywords* × *boards* × *countries* (remote boards count once, not per country); that's the setting that moves the bill most. Apify's free plan includes $5 of usage a month.
+
+### Choosing a model
+
+Any OpenRouter model with structured output works; pick it in the dashboard. We tested several on the same 60 real ads (a UK + Germany platform-engineering search, December 2026), using a large model's answers as the reference:
+
+| Model | Cost for 60 ads | Same keep/drop call | Notes |
+| --- | --- | --- | --- |
+| `~moonshotai/kimi-pro-latest` | $0.46 | reference | careful, but most of the cost is reasoning output |
+| **`mistralai/mistral-5-flash`** (default) | **$0.025** | 57 of 60 | differences were borderline 4–5/10 fits only |
+| `google/gemini-2.5-flash-lite` | $0.032 | 49 of 60 | called several clearly remote jobs "not remote" |
+| `google/gemini-3.1-flash-lite` | $0.085 | 50 of 60 | same problem, and dearer |
+
+Low reasoning effort was as good as medium for the default model. If you change the model, compare a run's *Dropped by AI* list on the dashboard with the previous one before trusting it.
 
 ---
 
@@ -232,6 +245,7 @@ python -m unittest discover -s tests -t .
 - **Reed's remote-only filter doesn't hold:** in a test run, 187 of 234 Reed ads were hybrid or on-site. They're dropped for free, but you still pay to scrape them.
 - **LinkedIn rarely says whether a job is remote,** so many LinkedIn ads arrive flagged "Confirm fully remote".
 - **Some boards ignore the scraper's date filter.** The worker's own posted-within check catches those.
+- **Some models don't accept a `temperature` setting** (Mistral 5 Flash among them), and OpenRouter then refuses the request. The worker notices, retries without it, and carries on.
 
 ## License
 
