@@ -1,4 +1,8 @@
-"""Password-protected settings dashboard for the job digest."""
+"""Password-protected settings dashboard for the job digest.
+
+Optionally behind Cloudflare Access (e.g. Google login): when ACCESS_TEAM_DOMAIN and ACCESS_AUD are set, every
+request must carry a valid Access token for an allowed email, so the Cloud Run URL can't be used to skip it.
+"""
 import base64
 import datetime as dt
 import hashlib
@@ -6,6 +10,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -14,6 +19,7 @@ from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import google.auth
+import jwt
 import requests
 from flask import Flask, abort, flash, redirect, render_template, request, session
 from google.api_core.exceptions import NotFound, PreconditionFailed
@@ -27,6 +33,9 @@ TZ = ZoneInfo(os.environ.get('SCHEDULE_TIMEZONE', 'Europe/Berlin'))
 PROJECT = os.environ.get('GCP_PROJECT', '')
 REGION = os.environ.get('GCP_REGION', 'europe-west3')
 JOB = os.environ.get('JOB_NAME', 'jobs-digest')
+ACCESS_TEAM = os.environ.get('ACCESS_TEAM_DOMAIN', '').strip().removeprefix('https://').strip('/')
+ACCESS_AUD = os.environ.get('ACCESS_AUD', '').strip()
+ACCESS_EMAILS = {e.lower() for e in re.split(r'[\s,;]+', os.environ.get('ACCESS_EMAILS', '')) if e}
 
 
 def read_secret(path):
@@ -99,6 +108,33 @@ def login_required(view):
             return redirect('/login')
         return view(*args, **kwargs)
     return wrapper
+
+
+_jwks = None
+
+
+def access_email(token):
+    """The email in a valid Cloudflare Access token if it is allowed, else None."""
+    global _jwks
+    if _jwks is None:
+        _jwks = jwt.PyJWKClient(f'https://{ACCESS_TEAM}/cdn-cgi/access/certs', cache_keys=True, lifespan=3600)
+    try:
+        key = _jwks.get_signing_key_from_jwt(token).key
+        claims = jwt.decode(token, key, algorithms=['RS256'], audience=ACCESS_AUD, issuer=f'https://{ACCESS_TEAM}', leeway=30)
+    except Exception as exc:
+        LOG.warning('Rejected Cloudflare Access token: %s', type(exc).__name__)
+        return None
+    email = str(claims.get('email') or '').lower()
+    return email if email and (not ACCESS_EMAILS or email in ACCESS_EMAILS) else None
+
+
+@app.before_request
+def cloudflare_access():
+    if not (ACCESS_TEAM and ACCESS_AUD) or request.path == '/healthz':
+        return
+    token = request.headers.get('Cf-Access-Jwt-Assertion') or request.cookies.get('CF_Authorization', '')
+    if not token or not access_email(token):
+        abort(403)
 
 
 @app.before_request

@@ -172,4 +172,55 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(self.store['cfg']['paused'])
 
 
+class CloudflareAccessTests(unittest.TestCase):
+    """The dashboard accepts only requests that passed Cloudflare Access as an allowed email."""
+
+    def setUp(self):
+        import time as _time
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        import app as dashboard
+        import jwt as pyjwt
+        self.d, self.jwt, self.now = dashboard, pyjwt, int(_time.time())
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        signing = MagicMock()
+        signing.get_signing_key_from_jwt.return_value = MagicMock(key=self.key.public_key())
+        for name, value in (('ACCESS_TEAM', 'team.cloudflareaccess.com'), ('ACCESS_AUD', 'aud123'),
+                            ('ACCESS_EMAILS', {'me@example.com'}), ('_jwks', signing)):
+            patcher = patch.object(dashboard, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.c = dashboard.app.test_client()
+
+    def token(self, **over):
+        claims = {'email': 'me@example.com', 'aud': ['aud123'], 'iss': 'https://team.cloudflareaccess.com',
+                  'iat': self.now, 'exp': self.now + 600}
+        claims.update(over)
+        return self.jwt.encode(claims, self.key, algorithm='RS256')
+
+    def status(self, token=None, cookie=False):
+        if cookie and token:
+            self.c.set_cookie('CF_Authorization', token)
+            return self.c.get('/login').status_code
+        return self.c.get('/login', headers={'Cf-Access-Jwt-Assertion': token} if token else {}).status_code
+
+    def test_allowed_email_gets_to_the_password_page(self):
+        self.assertEqual(self.status(self.token()), 200)
+        self.assertEqual(self.status(self.token(email='ME@example.com'), cookie=True), 200)
+
+    def test_everything_else_is_refused(self):
+        self.assertEqual(self.status(), 403)                                   # no token: the run.app URL directly
+        self.assertEqual(self.status(self.token(email='other@example.com')), 403)
+        self.assertEqual(self.status(self.token(aud=['another-app'])), 403)
+        self.assertEqual(self.status(self.token(exp=self.now - 120)), 403)
+        self.assertEqual(self.status(self.token(iss='https://evil.cloudflareaccess.com')), 403)
+        self.assertEqual(self.status('not-a-token'), 403)
+
+    def test_health_check_stays_open(self):
+        self.assertEqual(self.c.get('/healthz').status_code, 200)
+
+    def test_off_when_not_configured(self):
+        with patch.object(self.d, 'ACCESS_TEAM', ''):
+            self.assertEqual(self.status(), 200)
+
+
 if __name__ == '__main__': unittest.main()

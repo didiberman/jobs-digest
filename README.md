@@ -130,6 +130,7 @@ Tools on the machine running setup: `git`, [`gh`](https://cli.github.com) (logge
 | 9 | **Dashboard password** they choose (8+ characters) | they make it up | `DASHBOARD_PASSWORD_FILE` |
 | 10 | *(optional)* Cloudflare **domain** and **subdomain** for the dashboard | a domain already on Cloudflare, e.g. `example.com` + `jobs` | `CF_ZONE`, `SUBDOMAIN` |
 | 11 | *(optional)* **Cloudflare API token** | [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) → custom token with *Account · Workers Scripts · Edit*, *Zone · Workers Routes · Edit*, *Zone · DNS · Edit* on that zone | `CF_API_TOKEN_FILE` |
+| 12 | *(optional, needs 10–11)* **Google accounts** allowed into the dashboard, for a Google login in front of it | their Google email(s) | `ACCESS_EMAILS` |
 
 Also confirm both CLIs are logged in. `gh auth status` must show admin access to the repo, so it can set secrets; `gcloud auth list` must show an account that owns the project.
 
@@ -176,6 +177,20 @@ gh workflow run deploy.yml --repo "$GITHUB_REPO" -f target=worker   # so email l
 ```
 
 [`scripts/setup-cloudflare.sh`](scripts/setup-cloudflare.sh) deploys the [Worker](cloudflare/worker.js) that forwards your subdomain to the dashboard, plus its route and a proxied DNS record. It's needed because Cloud Run custom domains aren't available in every region, and a Google load balancer costs about $18 a month.
+
+### 5b. Optional: Google login in front of the dashboard
+
+Adds [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) so only the Google accounts in `ACCESS_EMAILS` reach the dashboard, from any network (no IP allowlist). The password stays as a second lock. Free for up to 50 users.
+
+The user does three things in the browser first; the top of [`scripts/setup-cloudflare-access.sh`](scripts/setup-cloudflare-access.sh) lists them: turn on Zero Trust and pick a team name, add two Access permissions to the Cloudflare token, and create a Google OAuth client with the redirect URL `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`. Then:
+
+```bash
+export ACCESS_EMAILS=me@gmail.com GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET_FILE=/secure/google-client-secret
+./scripts/setup-cloudflare-access.sh          # plus CF_API_TOKEN_FILE, CF_ZONE, SUBDOMAIN, GITHUB_REPO from step 5
+gh workflow run deploy.yml --repo "$GITHUB_REPO" -f target=dashboard
+```
+
+After the redeploy the dashboard also refuses any request without a valid Access login, so its `run.app` address can't be used to skip it.
 
 ### 6. Make it yours and check it works
 
@@ -225,6 +240,7 @@ tests/             unit tests (run in CI before every deploy)
 ```
 
 **Dashboard security:**
+- **Google login (optional):** with Cloudflare Access set up, only allowed Google accounts get through, and the app checks Cloudflare's signed token on every request.
 - **Password:** only a salted scrypt hash is stored. To change it, re-run `setup-gcp.sh` with a new `DASHBOARD_PASSWORD_FILE`.
 - **Sessions:** last 12 hours.
 - **Logins:** rate-limited.
