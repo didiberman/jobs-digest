@@ -1,0 +1,236 @@
+# 🛰️ Jobs Digest
+
+**A job search that runs while you sleep.** Every few days it searches LinkedIn, Indeed and local job boards in the countries you pick, has an AI read every ad against *your* profile, and emails you a short ranked list of the ones worth applying to.
+
+It works for any kind of job: platform engineering, product design, data science, nursing, anything the boards list. You set the search from a small password-protected dashboard: no code, no redeploys.
+
+![Digest email](docs/email.png)
+
+- **Any of 35 countries:** LinkedIn and Indeed everywhere, plus Reed (UK), Dice (US), SEEK (AU/NZ), StepStone, XING, Welcome to the Jungle, and six remote-only boards.
+- **AI that reads the ads for you:** it checks whether a job is really remote, whether you can do it from your country, whether it needs a language you don't speak or a security clearance, and how well it fits you (0–10). Then it explains why in one line.
+- **Never the same job twice:** it remembers what you've seen, across boards and countries.
+- **Cheap to run:** about $1 per run at default settings, with email alerts before an account runs dry.
+- **Deploys itself:** push to `main` and GitHub Actions rebuilds only the part you changed, with no cloud keys stored in GitHub.
+
+> 🤖 **Setting this up with an AI coding agent?** Point it at this file. [Set it up](#set-it-up) is written as a runbook: it lists what to ask you, in order, and the exact commands to run.
+
+---
+
+## How it works
+
+```mermaid
+flowchart LR
+    S[⏰ Cloud Scheduler<br/>daily] --> W
+    D[🖥️ Dashboard<br/>Run now] --> W
+    W[⚙️ Worker<br/>Cloud Run job] -->|one run per keyword,<br/>in parallel| A[🕸️ Apify job-board scraper]
+    A --> K[🔎 Keyword pass<br/>free, instant]
+    K --> AI[🤖 AI review<br/>OpenRouter]
+    AI --> E[📬 Email digest]
+    AI --> G[(🗂️ Cloud Storage<br/>settings · memory · last digest)]
+    G <--> D
+```
+
+A run goes through four steps, each narrowing the ads down further:
+
+1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. If a run is cut short, whatever it collected is still used.
+2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. Ads the job board marks hybrid or on-site, ads limited to countries you aren't searching, and anything older than your window are dropped too.
+3. **AI review.** Every ad that's left is read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `~moonshotai/kimi-pro-latest`). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
+4. **Email.** The survivors are grouped into *Strong*, *Good* and *Worth a look*, each with a one-line summary, small fact chips (✓ Fully remote, Permanent, Senior, £90k) and at most two things to check.
+
+**It remembers.** Jobs you were emailed aren't sent again for 90 days, and jobs the AI rejected aren't paid for again for 30 days. A job counts as the same when company and title match, whichever board or country it came from.
+
+**When something fails, it falls back:**
+- **A board fails:** the other searches carry on, and the email says what failed.
+- **The AI is unavailable:** ads are ranked by the keyword rules and marked *Not AI-checked*.
+- **An ad tries to instruct the AI:** the AI is told ads are untrusted data, and its answers are forced into a fixed format.
+
+## The dashboard
+
+The dashboard shows the latest digest, what the AI dropped and why, both account balances, and has **Run now** and **Pause** buttons. Everything below is editable and applies from the next run:
+
+| Group | Settings |
+| --- | --- |
+| 🗓️ Schedule and email | every *N* days · posted within *N* days · jobs per email · email title · recipient |
+| 🔍 Search | keywords · countries · boards per country · ads per board · parallel runs · remote-only · salary-only · titles to skip |
+| 🧮 Keyword pass | title terms · must-mention terms · skill points (`terraform, opentofu = 4`) · points needed |
+| 🚫 Hard filters | English ad · fully remote · no language you don't speak · no clearance · no contract roles |
+| 🤖 AI | on/off · model (price shown) · reasoning effort · minimum fit · ads reviewed per run |
+| 🔔 Alerts | email when Apify or OpenRouter balance drops below $X |
+| 👤 Profile | who you are and what you need; the AI matches every ad against it |
+
+The built-in defaults are a worked example (remote platform engineering in the UK and Germany). Change the profile, keywords, countries and keyword pass for your own search.
+
+## Cost
+
+There are **no spend caps**: a run spends what it needs, limited only by each account's balance. You get one email when a balance drops below your alert level, and one when it runs out.
+
+| What | Rough cost |
+| --- | --- |
+| Apify scraping | about $0.0006 per ad scraped (≈ $0.60 for 1,000 ads) |
+| AI review | about $0.004–0.007 per ad reviewed (default model, low reasoning effort) |
+| Google Cloud | Cloud Run, Scheduler, Storage, Secret Manager, Cloud Build: cents per month, mostly within free tiers |
+
+Scraped ads ≈ *ads per board* × *keywords* × *boards* × *countries*; that's the setting that moves the bill most. Apify's free plan includes $5 of usage a month.
+
+---
+
+## Set it up
+
+This section is a runbook for a person or an AI agent. It takes about 15 minutes.
+
+### 0. What you need
+
+| Account | Used for | Cost |
+| --- | --- | --- |
+| **GitHub** | your copy of this repo; Actions deploys it | free |
+| **Google Cloud** | runs the worker and dashboard, stores settings and secrets | pay-as-you-go, cents a month; billing must be enabled |
+| **Apify** | scrapes the job boards | free plan has $5/month |
+| **OpenRouter** | the AI review | pay-as-you-go credits |
+| **Gmail** | sends the digest (via an app password) | free |
+| **Cloudflare** *(optional)* | puts the dashboard on your own domain | free plan |
+
+Tools on the machine running setup: `git`, [`gh`](https://cli.github.com) (logged in), [`gcloud`](https://cloud.google.com/sdk/docs/install) (logged in as a project owner), `python3`, `curl`, `jq`.
+
+### 1. Questions to ask the user
+
+> **Agent instructions.** Ask these questions before running anything, one group at a time. Collect secrets with a secure prompt or a file the user writes, never in chat, and never echo them back. Pass them to the scripts through the `*_FILE` variables, then delete the files. Before step 4, confirm with the user that they accept the costs above.
+
+**About the search** (the user can change all of these later in the dashboard):
+1. What kind of job, and at what level? (becomes the profile and keywords)
+2. Which countries can you work from? (any of the [35 supported](shared/config.py))
+3. Must it be fully remote? Must the ad be in English? Which languages do you speak? Contract roles OK?
+4. A few lines about your experience and must-haves, for the profile.
+5. How often should it search (every *N* days), and which email address gets the digest?
+
+**About accounts and credentials:**
+
+| # | Ask for | Where the user gets it | Goes into |
+| --- | --- | --- | --- |
+| 1 | GitHub repo name for their copy (`owner/name`) | they fork or copy this repo, or you run `gh repo create` | `GITHUB_REPO` |
+| 2 | Google Cloud **project ID** with billing enabled | [console.cloud.google.com](https://console.cloud.google.com) → create a project, link billing | `PROJECT_ID` |
+| 3 | Region and time zone (optional) | defaults `europe-west3`, `Europe/Berlin` | `REGION`, `SCHEDULE_TIMEZONE` |
+| 4 | **Apify API token** | [console.apify.com → Settings → API & Integrations](https://console.apify.com/settings/integrations) | `APIFY_TOKEN_FILE` |
+| 5 | **OpenRouter API key** | [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys); add credits | `OPENROUTER_KEY_FILE` |
+| 6 | **Gmail address** that sends the digest | any Gmail account with 2-step verification on | `SMTP_USER` |
+| 7 | **Gmail app password** for that account | [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) | `GMAIL_APP_PASSWORD_FILE` |
+| 8 | **Email address** that receives digests and alerts | anything | `EMAIL_TO` |
+| 9 | **Dashboard password** they choose (8+ characters) | they make it up | `DASHBOARD_PASSWORD_FILE` |
+| 10 | *(optional)* Cloudflare **domain** and **subdomain** for the dashboard | a domain already on Cloudflare, e.g. `example.com` + `jobs` | `CF_ZONE`, `SUBDOMAIN` |
+| 11 | *(optional)* **Cloudflare API token** | [dash.cloudflare.com/profile/api-tokens](https://dash.cloudflare.com/profile/api-tokens) → custom token with *Account · Workers Scripts · Edit*, *Zone · Workers Routes · Edit*, *Zone · DNS · Edit* on that zone | `CF_API_TOKEN_FILE` |
+
+Also confirm both CLIs are logged in. `gh auth status` must show admin access to the repo, so it can set secrets; `gcloud auth list` must show an account that owns the project.
+
+### 2. Get the code
+
+```bash
+gh repo fork <this-repo> --clone --fork-name jobs-digest     # or: gh repo create <owner>/jobs-digest --private --clone, then copy the files in
+cd jobs-digest
+```
+
+### 3. Set up Google Cloud and GitHub
+
+```bash
+export PROJECT_ID=my-project GITHUB_REPO=me/jobs-digest
+export EMAIL_TO=me@example.com SMTP_USER=sender@gmail.com
+export APIFY_TOKEN_FILE=/secure/apify OPENROUTER_KEY_FILE=/secure/openrouter
+export GMAIL_APP_PASSWORD_FILE=/secure/gmail DASHBOARD_PASSWORD_FILE=/secure/dashboard
+# optional: export REGION=europe-west3 SCHEDULE_TIMEZONE=Europe/Berlin DASHBOARD_URL=https://jobs.example.com
+./scripts/setup-gcp.sh
+```
+
+[`scripts/setup-gcp.sh`](scripts/setup-gcp.sh) is safe to re-run. It:
+- enables the APIs, and creates the Artifact Registry repository, two buckets and five service accounts with the permissions each one needs;
+- stores the credentials in Secret Manager (the dashboard password only as a salted scrypt hash);
+- creates a Workload Identity Federation provider that trusts **only this repo's `main` branch** (by numeric repo ID);
+- sets the GitHub repository secrets and variables the workflow reads.
+
+### 4. Deploy
+
+```bash
+gh workflow run deploy.yml --repo "$GITHUB_REPO" -f target=both
+gh run watch --repo "$GITHUB_REPO"
+gcloud run services describe jobs-digest-dashboard --region=${REGION:-europe-west3} --project=$PROJECT_ID --format='value(status.url)'
+```
+
+That URL is the dashboard. Sign in with the password from step 1.
+
+### 5. Optional: your own domain
+
+```bash
+export CF_API_TOKEN_FILE=/secure/cloudflare CF_ZONE=example.com SUBDOMAIN=jobs PROJECT_ID=my-project GITHUB_REPO=me/jobs-digest
+./scripts/setup-cloudflare.sh
+gh workflow run deploy.yml --repo "$GITHUB_REPO" -f target=worker   # so email links use the new domain
+```
+
+[`scripts/setup-cloudflare.sh`](scripts/setup-cloudflare.sh) deploys the [Worker](cloudflare/worker.js) that forwards your subdomain to the dashboard, plus its route and a proxied DNS record. It's needed because Cloud Run custom domains aren't available in every region, and a Google load balancer costs about $18 a month.
+
+### 6. Make it yours and check it works
+
+1. **In the dashboard:** replace the **profile**, **keywords**, **countries**, **keyword pass** terms and **email title** with the answers from step 1, then save.
+2. **Press Run now.** A run takes about 5–15 minutes, then the digest email arrives and the dashboard shows the leads.
+3. **Things to check:**
+   - The email arrived (check spam the first time).
+   - *Dropped by AI* on the dashboard shows sensible reasons.
+   - The balances show on the dashboard.
+
+**If something goes wrong:**
+- **The deploy fails with a permissions error:** run `./scripts/setup-gcp.sh` again; IAM changes can take a minute to apply.
+- **No email:** check the job logs with `gcloud logging read 'resource.type="cloud_run_job"' --project=$PROJECT_ID --limit=50`.
+- **The AI says "not workable from country" too often:** spell out where you can work in the profile.
+
+---
+
+## Shipping changes
+
+Push to `main` and GitHub Actions deploys **only what changed**:
+
+```mermaid
+flowchart LR
+    P[git push main] --> C{what changed?}
+    C -->|worker/| T[tests]
+    C -->|dashboard/| T
+    C -->|shared/ · build · workflow| T
+    C -->|docs, tests, scripts, cloudflare/| X[nothing deployed]
+    T --> BW[build + deploy worker<br/>job + daily schedule]
+    T --> BD[build + deploy dashboard]
+```
+
+Each part gets its own image, built by Cloud Build from the exact commit and deployed by digest. If `main` has moved on by the time a deploy job runs, that job skips itself. GitHub signs in to Google Cloud with OIDC, so there are no keys to leak. Account-specific values live in repository secrets and are masked in public Actions logs.
+
+## What's where
+
+```
+worker/            the search: scrape → keyword pass → AI review → email   (Cloud Run job)
+  main.py            run flow, Apify client, keyword pass, alerts
+  ai.py              OpenRouter prompt, answer schema, keep/drop rules
+  digest_email.py    the HTML and plain-text email
+dashboard/         the settings site                                       (Cloud Run service)
+shared/config.py   every setting: defaults, limits, supported countries and boards
+scripts/           one-time setup for Google Cloud + GitHub, and Cloudflare
+cloudflare/        Worker that serves the dashboard on your domain
+tests/             unit tests (run in CI before every deploy)
+```
+
+**Dashboard security:**
+- **Password:** only a salted scrypt hash is stored. To change it, re-run `setup-gcp.sh` with a new `DASHBOARD_PASSWORD_FILE`.
+- **Sessions:** last 12 hours.
+- **Logins:** rate-limited.
+- **Forms:** every form carries a token so other sites can't submit them for you.
+
+## Running the tests
+
+```bash
+pip install -r worker/requirements.txt -r dashboard/requirements.txt
+python -m unittest discover -s tests -t .
+```
+
+## Known quirks
+
+- **StepStone** was blocking the scraper (HTTP 403) when last tested, so leave it off unless you check it works.
+- **LinkedIn** works but is the slowest board. Keep parallel runs on.
+- **Remote boards** (Himalayas, Jobicy and others) don't filter by country, so the AI's "workable from your country" check matters most for these ads.
+- **Some boards ignore the scraper's date filter.** The worker's own posted-within check catches those.
+
+## License
+
+[MIT](LICENSE)

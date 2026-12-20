@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Job Digest</title>{% include '_style.html' %}</head>
+<body><div class="wrap">
+{% macro num(name, label, hint='', step='1') -%}
+  {% set lim = numbers[name] %}
+  <div><label for="{{ name }}">{{ label }}</label>
+  <input id="{{ name }}" type="number" name="{{ name }}" value="{{ cfg[name] }}" min="{{ lim[1] }}" max="{{ lim[2] }}" step="{{ step }}" required>
+  <div class="hint">{{ hint }}{% if hint %} {% endif %}Range {{ lim[1] }}–{{ lim[2] }}.</div></div>
+{%- endmacro %}
+{% macro box(name, label, hint='') -%}
+  <label class="check"><input type="checkbox" name="{{ name }}" {% if cfg[name] %}checked{% endif %}><span>{{ label }}{% if hint %}<br><span class="hint">{{ hint }}</span>{% endif %}</span></label>
+{%- endmacro %}
+
+<header>
+  <h1>Job Digest</h1>
+  <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">Sign out</button></form>
+</header>
+
+{% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}<div class="flash {{ cat }}">{{ m }}</div>{% endfor %}{% endwith %}
+{% if cfg_error %}<div class="flash error">{{ cfg_error }}</div>{% endif %}
+
+<section class="card">
+  <div class="row" style="justify-content:space-between;margin-bottom:12px">
+    <h2 style="margin:0">Status {% if cfg.paused %}<span class="badge off">Paused</span>{% else %}<span class="badge on">Active</span>{% endif %}
+      {% if status.pending %}<span class="badge">Run requested</span>{% endif %}</h2>
+    <div class="row">
+      <form method="post" action="/pause"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Resume' if cfg.paused else 'Pause' }}</button></form>
+      <form method="post" action="/run" onsubmit="return confirm('Start a search now? It uses scraping and AI budget.')"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="primary" type="submit" {% if status.pending %}disabled{% endif %}>Run now</button></form>
+    </div>
+  </div>
+  <div class="stats">
+    <div class="stat"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div></div>
+    <div class="stat"><div class="k">Last run</div><div class="v">{{ (status.last_attempt or 'never')|replace('T',' ')|replace('+00:00',' UTC') }}</div></div>
+    <div class="stat"><div class="k">Last email</div><div class="v">{{ status.last_sent or 'never' }}</div></div>
+    {% set ap = status.balances.apify %}{% set orb = status.balances.openrouter %}
+    <div class="stat"><div class="k">Apify left</div><div class="v">{% if ap %}${{ '%.2f'|format(ap.remaining) }} <span class="muted" style="font-weight:400;font-size:13px">of ${{ '%.2f'|format(ap.limit) }}{% if ap.resets %}, resets {{ ap.resets }}{% endif %}</span>{% else %}—{% endif %}
+      {% if status.alerts.apify in ('low','exhausted') %}<span class="badge off">{{ status.alerts.apify }}</span>{% endif %}</div></div>
+    <div class="stat"><div class="k">OpenRouter left</div><div class="v">{% if orb %}${{ '%.2f'|format(orb.remaining) }}{% else %}—{% endif %}
+      {% if status.alerts.openrouter in ('low','exhausted') %}<span class="badge off">{{ status.alerts.openrouter }}</span>{% endif %}</div></div>
+    <div class="stat"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(status.ai_spent) }}</div></div>
+    <div class="stat"><div class="k">Leads sent / AI-dropped</div><div class="v">{{ status.seen }} / {{ status.rejected }}</div></div>
+  </div>
+  {% if status.failed %}<p class="flash error" style="margin:12px 0 0">The last run started but did not send an email. It may still be running, or it failed — check the Cloud Run job logs.</p>{% endif %}
+  {% if status.balances.at %}<p class="hint">Balances as of the last run ({{ status.balances.at|replace('T',' ')|replace('+00:00',' UTC') }}). No spend caps: runs spend until a balance runs out, and you get an email when one is low or used up.</p>{% endif %}
+  {% if status.last_skip %}<p class="hint">Last skipped {{ status.last_skip.at }}: {{ status.last_skip.reason }}</p>{% endif %}
+</section>
+
+<section class="card">
+  <h2>Latest leads {% if digest.at %}<span class="muted" style="font-weight:400">· {{ digest.at|replace('T',' ')|replace('+00:00',' UTC') }} · {{ digest.candidates }} candidates after keyword filter</span>{% endif %}</h2>
+  {% for j in digest.jobs or [] %}
+    <div class="lead">
+      <div class="t">{% if j.ai %}<span class="fit">{{ j.ai.fit_score }}/10</span>{% endif %}<a href="{{ j.url }}" target="_blank" rel="noopener noreferrer">{{ j.title }}</a> — {{ j.company }}</div>
+      <div class="muted">{{ j.location }} · {{ (j.countries or [j.country])|join("/") }} · posted {{ j.date }}{% if j.salary %} · {{ j.salary }}{% endif %}{% if j.board %} · via {{ j.board }}{% endif %}</div>
+      {% if j.ai %}<div>{{ j.ai.summary }}</div><div class="muted">{{ j.ai.why }}</div>{% endif %}
+      <div>{% for f in j.flags %}<span class="chip">{{ f }}</span>{% endfor %}</div>
+    </div>
+  {% else %}
+    <p class="muted">No digest yet. Use Run now, or wait for the next scheduled run.</p>
+  {% endfor %}
+  {% for n in digest.notes or [] %}<p class="hint">{{ n }}</p>{% endfor %}
+  {% for e in digest.errors or [] %}<p class="hint" style="color:var(--err)">{{ e }}</p>{% endfor %}
+  {% if digest.dropped %}
+  <details style="margin-top:8px"><summary>Dropped by AI ({{ digest.dropped|length }})</summary>
+    {% for d in digest.dropped %}<div class="lead"><a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> — {{ d.company }} ({{ d.country }})<div class="muted">{{ d.reason }} · fit {{ d.fit }}/10</div></div>{% endfor %}
+  </details>
+  {% endif %}
+</section>
+
+<form method="post" action="/settings" class="card">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
+  <input type="hidden" name="paused" value="{{ 'on' if cfg.paused else '' }}">
+  <h2>Settings</h2>
+  <p class="hint" style="margin-top:-6px">Changes apply from the next run. Nothing redeploys.</p>
+
+  <h2 style="margin-top:20px">Schedule and email</h2>
+  <div class="grid">
+    {{ num('interval_days', 'Search every N days', 'Checked daily at 09:00 Berlin.') }}
+    {{ num('posted_within_days', 'Posted within (days)') }}
+    {{ num('max_email_jobs', 'Max jobs per email') }}
+    <div><label for="digest_title">Email title</label><input id="digest_title" type="text" name="digest_title" value="{{ cfg.digest_title }}" maxlength="60" required></div>
+    <div><label for="email_to">Send to</label><input id="email_to" type="email" name="email_to" value="{{ cfg.email_to }}" placeholder="{{ default_email }}">
+      <div class="hint">Empty uses {{ default_email }}.</div></div>
+  </div>
+
+  <h2 style="margin-top:20px">Search</h2>
+  <div class="grid">
+    <div><label for="keywords">Search keywords (one per line)</label><textarea id="keywords" name="keywords" style="min-height:120px">{{ cfg.keywords|join('\n') }}</textarea><div class="hint">Sent to the job boards. Up to 10.</div></div>
+    <div><label for="exclude_title_words">Skip titles or companies containing (one per line)</label>
+      <textarea id="exclude_title_words" name="exclude_title_words" style="min-height:120px">{{ cfg.exclude_title_words|join('\n') }}</textarea>
+      <div class="hint">Filtered by the scraper, so skipped ads cost nothing. Up to 30.</div></div>
+    <div>
+      {{ num('max_jobs_per_board', 'Max ads per board, per keyword', 'Scraped ads = this × keywords × boards; each costs about $0.0005.') }}
+      {{ num('apify_parallel_runs', 'Parallel scraper runs', 'Above 1, each keyword runs separately: much faster, but an ad matching two keywords is paid twice.') }}
+      {{ box('remote_only_search', 'Ask the boards for remote jobs only', 'Saves scraping on hybrid and office jobs; the AI still checks.') }}
+      {{ box('only_with_salary', 'Only ads that show a salary') }}
+    </div>
+  </div>
+  <label style="margin-top:14px">Countries</label>
+  <div class="countries">
+    {% for code, name in countries.items() %}<label class="check"><input type="checkbox" name="countries" value="{{ code }}" data-country="{{ code }}" {% if code in cfg.countries %}checked{% endif %}><span>{{ name }}</span></label>{% endfor %}
+  </div>
+  <div class="grid" style="margin-top:10px">
+    {% for code, name in countries.items() %}
+    {% set chosen = cfg.boards.get(code, boards[code][:2]) %}
+    <fieldset data-boards="{{ code }}" {% if code not in cfg.countries %}hidden{% endif %}><label>Job boards: {{ name }}</label>
+      {% for b in boards[code] %}<label class="check"><input type="checkbox" name="boards_{{ code }}" value="{{ b }}" {% if b in chosen %}checked{% endif %}><span>{{ board_names[b] }}{% if b == 'linkedin' %} <span class="hint">(slow)</span>{% elif b == 'stepstone' %} <span class="hint">(blocked with 403 in Dec 2026 tests)</span>{% endif %}</span></label>{% endfor %}
+    </fieldset>
+    {% endfor %}
+  </div>
+  <script>
+    document.querySelectorAll('[data-country]').forEach(function (box) {
+      box.addEventListener('change', function () {
+        var set = document.querySelector('[data-boards="' + box.dataset.country + '"]');
+        if (set) set.hidden = !box.checked;
+      });
+    });
+  </script>
+
+  <h2 style="margin-top:20px">Keyword pass</h2>
+  <p class="hint" style="margin-top:-6px">Free, instant rules that run before the AI. Words match whole words, any case.</p>
+  <div class="grid">
+    <div><label for="title_terms">Title must contain one of (one per line)</label>
+      <textarea id="title_terms" name="title_terms">{{ cfg.title_terms|join('\n') }}</textarea><div class="hint">Empty: any title.</div></div>
+    <div><label for="required_terms">Ad must mention one of (one per line)</label>
+      <textarea id="required_terms" name="required_terms">{{ cfg.required_terms|join('\n') }}</textarea><div class="hint">Empty: no requirement.</div></div>
+    <div><label for="skill_points">Skill points: <code>term, other term = points</code></label>
+      <textarea id="skill_points" name="skill_points" style="min-height:160px">{{ skill_text }}</textarea><div class="hint">Each line scores once if any of its terms appears.</div></div>
+    <div>
+      {{ num('prefilter_min_score', 'Points needed to reach the AI', 'Lower sends more ads to the AI.') }}
+      {{ num('keyword_min_score', 'Points needed when AI is off', 'Also used when the AI fails.') }}
+    </div>
+  </div>
+
+  <h2 style="margin-top:20px">Hard filters</h2>
+  <div class="grid">
+    <div>
+      {{ box('require_english_ad', 'Ad must be written in English') }}
+      {{ box('require_fully_remote', 'Must be fully remote', 'Drops ads with regular office days.') }}
+      {{ box('exclude_language_required', 'Drop if it needs a language I do not speak', 'Uses the languages in your profile.') }}
+    </div>
+    <div>
+      {{ box('exclude_clearance', 'Drop if security clearance is required') }}
+      {{ box('exclude_contract', 'Drop contract / freelance roles', 'Off: kept and labelled "Contract role".') }}
+    </div>
+  </div>
+
+  <h2 style="margin-top:20px" id="ai">AI review</h2>
+  <div class="grid">
+    <div>{{ box('ai_enabled', 'Use AI to review ads') }}</div>
+    <div><label for="ai_model">OpenRouter model</label>
+      <input id="ai_model" type="text" name="ai_model" value="{{ cfg.ai_model }}" list="models" spellcheck="false" required>
+      <datalist id="models">{% for m in models %}<option value="{{ m }}">{% endfor %}</datalist>
+      <div class="hint">{{ price or 'Price unknown.' }} Only models with structured output.</div></div>
+    <div><label for="ai_reasoning_effort">Reasoning effort</label>
+      <select id="ai_reasoning_effort" name="ai_reasoning_effort">{% for e in efforts %}<option value="{{ e }}" {% if e == cfg.ai_reasoning_effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
+      <div class="hint">Higher is slower and costs more.</div></div>
+    {{ num('ai_min_fit', 'Minimum fit score (0–10)', 'Below this, the AI drops the ad.') }}
+    {{ num('ai_max_jobs', 'Max ads reviewed per run') }}
+  </div>
+
+  <h2 style="margin-top:20px">Balance alerts (USD)</h2>
+  <p class="hint" style="margin-top:-6px">No spend caps. You get one email when a balance drops below its level, and one when it runs out.</p>
+  <div class="grid">
+    {{ num('alert_apify_remaining_usd', 'Alert when Apify balance is below', '', '0.01') }}
+    {{ num('alert_openrouter_remaining_usd', 'Alert when OpenRouter credit is below', 'Shared with your other projects.', '0.01') }}
+  </div>
+
+  <h2 style="margin-top:20px">Your profile (what the AI matches against)</h2>
+  <textarea name="candidate_profile" style="min-height:240px">{{ cfg.candidate_profile }}</textarea>
+
+  <div class="sticky row" style="justify-content:space-between">
+    <button class="primary" type="submit">Save settings</button>
+    <button class="danger" type="submit" formaction="/reset" formnovalidate onclick="return confirm('Reset every setting to its default?')">Reset to defaults</button>
+  </div>
+</form>
+</div></body></html>

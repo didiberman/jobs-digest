@@ -1,0 +1,498 @@
+import datetime as dt
+import hashlib
+import json
+import logging
+import os
+import re
+import smtplib
+import ssl
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from email.message import EmailMessage
+
+import requests
+from google.cloud import storage
+from google.api_core.exceptions import NotFound, PreconditionFailed
+
+import ai
+import config
+import digest_email
+
+LOG = logging.getLogger('digest')
+API = 'https://api.apify.com/v2'
+ACTOR = 'centorprat~multi-job-board-scraper'
+TODAY = dt.datetime.now(dt.timezone.utc).date()
+APIFY_TIMEOUT = 900  # seconds per country run; a run that overruns keeps what it collected
+ITEM_FIELDS = 'title,company,location,workplace,jobType,salary,postedAt,description,url,board,alsoOn,seniorityClass'
+DASHBOARD = os.environ.get('DASHBOARD_URL', '')
+
+
+def clean(s):
+    s = unicodedata.normalize('NFKC', s or '').lower()
+    return re.sub(r'\s+', ' ', s).strip()
+
+
+def classify(job, country, cfg, min_score):
+    """Cheap keyword pass. Returns a lead dict, or None to drop."""
+    title = job.get('title') or ''
+    desc = job.get('description') or job.get('descriptionText') or ''
+    text = clean(title + ' ' + desc)
+    location = clean(job.get('location') or '')
+    workplace = clean(job.get('workplace') or '')
+    job_type = clean(job.get('jobType') or '')
+    if not desc or len(desc) < 120:
+        return None
+    # The board's own workplace field is reliable for hybrid/on-site; "remote" still gets checked below and by the AI.
+    if cfg['require_fully_remote'] and workplace in ('hybrid', 'on-site', 'onsite', 'on site', 'office'):
+        return None
+    if cfg['exclude_contract'] and re.search(r'contract|freelance|temporary', job_type):
+        return None
+    if cfg['title_terms'] and not any(term_in(t, clean(title)) for t in cfg['title_terms']):
+        return None
+    if cfg['exclude_clearance']:
+        if re.search(r'\b(sc|dv|developed vetting|security check|sicherheitsüberprüfung|sicherheitsueberpruefung|ü2|sü2)\b.{0,65}\b(required|essential|mandatory|cleared|voraussetzung|erforderlich)\b|\b(required|active|current|must hold|holding|existing)\b.{0,50}\b(sc|dv|security clearance)\b|\bsc[ -]cleared\b', text):
+            return None
+        if re.search(r'\b(?:sc clearance|sc security clearance|security clearance|sc[ -]cleared|dv clearance|uk clearance)\b', text) and not re.search(r'no (?:sc |security )?clearance (?:is )?(?:required|needed)', text):
+            return None
+    # Language rules here only recognise German; the AI review handles every language.
+    if cfg['exclude_language_required'] and re.search(r'\b(german|deutsch)(?: language|kenntnisse)?\b.{0,60}\b(required|mandatory|essential|fluent|c1|c2|fließend|erforderlich|voraussetzung)\b|\b(fluent|native|c1|c2)\b.{0,25}\b(german|deutsch)\b', text):
+        return None
+    if cfg['require_english_ad']:
+        german = len(re.findall(r'\b(?:und|der|die|das|deine|deiner|kenntnisse|erfahrung|arbeitest|aufgaben|wir|mit|du|unser)\b', text))
+        english = len(re.findall(r'\b(?:and|the|your|you|experience|work|with|our|skills|engineer|are)\b', text))
+        if german > max(8, english * 1.4):
+            return None
+    others = [c for c in config.COUNTRIES if c not in cfg['countries']]
+    if any(re.search(rf'\b{re.escape(n)}\s+only\b', text + ' ' + location) for c in others for n in country_names(c)):
+        return None
+    reasons, score = [], 0
+    for skill in cfg['skill_points']:
+        if any(term_in(t, text) for t in skill['terms']):
+            score += skill['points']
+            reasons.append(skill['terms'][0])
+    if score < min_score or (cfg['required_terms'] and not any(term_in(t, text) for t in cfg['required_terms'])):
+        return None
+    flags = []
+    if re.search(r'\b(eligible|eligibility|undergo|obtain|obtainable|clearance|security check|sicherheitsüberprüfung|sicherheitsueberpruefung|\bsc\b)\b', text):
+        flags.append('Check clearance requirements')
+    if re.search(r'\b(german|deutsch)\b', text):
+        flags.append('Check German-language requirement')
+    if cfg['require_fully_remote'] and re.search(r'\b(?:[4-5]|four|five)\s+days?\s+(?:per|a|each)\s+(?:month|week)|\b(?:[2-5]|two|three|four|five)\s+days?\s+(?:per|a|each)\s+week|\b(?:50|60|70|80|90|100)\s*%\s+(?:in[ -]office|on[ -]site|onsite|office)', text):
+        return None
+    if re.search(r'\b(?:hybrid|on[ -]site|in[ -]office|office|travel|customer sites|client sites|visits)\b', text):
+        flags.append('Confirm office and travel frequency')
+    if not re.search(r'fully remote|100\s*%\s*remote|remote first|remote-first|work from anywhere|remote (?:within|in|from|across)|remote work|work remotely', text):
+        flags.append('Confirm remote arrangement')
+    # Drop ads whose location names only countries we are not searching.
+    wanted = [n for c in cfg['countries'] for n in country_names(c)] + ['europe', 'emea', 'worldwide', 'anywhere', 'global']
+    if location and any(term_in(n, location) for c in others for n in country_names(c)) and not any(term_in(n, location) for n in wanted):
+        return None
+    if not any(term_in(n, text + ' ' + location) for n in country_names(country) + ['europe', 'emea', 'worldwide', 'anywhere']):
+        flags.append(f'Confirm you can work from {config.COUNTRIES[country]}')
+    if re.search(r'contract|freelance|temporary', job_type):
+        flags.append('Contract role')
+    elif re.search(r'\b(?:contract|freelance|freelancer|b2b|inside ir35|outside ir35)\b', text):
+        flags.append('Check whether this is a permanent role')
+    for match in re.finditer(r'\b(\d{1,2})\s*\+?\s*years', text):
+        if int(match.group(1)) >= 8:
+            flags.append('Check seniority / years of experience')
+            break
+    return {'title': title, 'company': job.get('company') or 'Employer not stated',
+            'location': job.get('location') or country, 'url': job.get('url') or job.get('jobUrl') or '',
+            'date': (job.get('postedAt') or '')[:10], 'country': country, 'countries': [country], 'score': score,
+            'reasons': reasons, 'flags': list(dict.fromkeys(flags)),
+            'salary': salary_text(job.get('salary')), 'workplace': job.get('workplace') or '', 'job_type': job.get('jobType') or '',
+            'board': job.get('board') or '', 'also_on': job.get('alsoOn') or [], 'description': desc, 'ai': None}
+
+
+def term_in(term, text):
+    """Whole-word, case-insensitive match; text is already cleaned."""
+    return re.search(r'(?<![a-z0-9])' + re.escape(term.lower()) + r'(?![a-z0-9])', text) is not None
+
+
+def country_names(code):
+    return [config.COUNTRIES[code].lower()] + config.COUNTRY_ALIASES.get(code, [])
+
+
+def salary_text(s):
+    if not s:
+        return ''
+    if not isinstance(s, dict):
+        return str(s)
+    fmt = lambda v: f'{v:,.0f}' if isinstance(v, (int, float)) else str(v)
+    lo, hi = s.get('min'), s.get('max')
+    if lo is None and hi is None:
+        return ''
+    rng = fmt(hi if lo is None else lo) if hi in (None, lo) or lo is None else f'{fmt(lo)}–{fmt(hi)}'
+    return ' '.join(x for x in (s.get('currency') or '', rng) if x) + (f" / {s['period']}" if s.get('period') else '')
+
+
+def _norm(s):
+    return re.sub(r'[^a-z0-9]+', '', clean(s))
+
+
+def key(job):
+    """Same company + title = same job, across boards and countries (remote jobs show up in both searches)."""
+    return hashlib.sha256((_norm(job['company']) + '|' + _norm(job['title'])).encode()).hexdigest()
+
+
+def legacy_keys(job):
+    # Keys stored before 2026-12-20 included the country; still honoured until they expire from the state.
+    return [hashlib.sha256((_norm(job['company']) + '|' + _norm(job['title']) + '|' + c).encode()).hexdigest()
+            for c in job['countries']]
+
+
+def add_candidate(found, parsed, seen, rejected):
+    """Add a lead unless already emailed or AI-rejected. Merges the same job found in several countries."""
+    identity = key(parsed)
+    if any(k in seen or k in rejected for k in [identity] + legacy_keys(parsed)):
+        return
+    prev = found.get(identity)
+    if prev is None:
+        found[identity] = parsed
+        return
+    countries = [c for c in config.COUNTRIES if c in set(prev['countries']) | set(parsed['countries'])]
+    if parsed['score'] > prev['score']:
+        found[identity] = parsed
+    found[identity]['countries'] = countries
+
+
+def apify_balance(token):
+    response = requests.get(f'{API}/users/me/limits', headers={'Authorization': f'Bearer {token}'}, timeout=20)
+    response.raise_for_status()
+    data = response.json()['data']
+    used, limit = data['current']['monthlyUsageUsd'], data['limits']['maxMonthlyUsageUsd']
+    return {'used': round(used, 2), 'limit': round(limit, 2), 'remaining': round(limit - used, 2),
+            'resets': (data.get('monthlyUsageCycle') or {}).get('endAt', '')[:10]}
+
+
+def openrouter_balance(api_key):
+    response = requests.get('https://openrouter.ai/api/v1/credits', headers={'Authorization': f'Bearer {api_key}'}, timeout=20)
+    response.raise_for_status()
+    data = response.json()['data']
+    return {'used': round(data['total_usage'], 2), 'limit': round(data['total_credits'], 2),
+            'remaining': round(data['total_credits'] - data['total_usage'], 2)}
+
+
+def date_window(days):
+    return '24h' if days <= 1 else 'week' if days <= 7 else 'month'
+
+
+def apify_error(response):
+    try:
+        return response.json()['error']['message']
+    except Exception:
+        return response.text[:200]
+
+
+def fetch_items(dataset_id, headers):
+    items, offset = [], 0
+    while offset < 20000:
+        response = requests.get(f'{API}/datasets/{dataset_id}/items', headers=headers, timeout=60,
+                                params={'offset': offset, 'limit': 1000, 'fields': ITEM_FIELDS, 'clean': 'true'})
+        response.raise_for_status()
+        page = response.json()
+        items += page
+        if len(page) < 1000:
+            break
+        offset += 1000
+    return items
+
+
+def start_run(body, headers, label):
+    """Start an actor run, waiting while the account's concurrent-run limit is reached."""
+    for attempt in range(40):
+        response = requests.post(f'{API}/acts/{ACTOR}/runs', params={'timeout': APIFY_TIMEOUT}, headers=headers, json=body, timeout=30)
+        if response.ok:
+            return response.json()['data']
+        message = apify_error(response)
+        if response.status_code in (402, 429) and 'concurren' in message.lower():
+            LOG.info('%s waiting for a free Apify run slot', label)
+            time.sleep(20)
+            continue
+        raise RuntimeError(f'Apify refused the {label} search (HTTP {response.status_code}): {message}')
+    raise RuntimeError(f'{label} search never got an Apify run slot')
+
+
+def fetch_country(country, token, cfg, keywords=None):
+    """Run the scraper for one country (and optionally a subset of keywords). Returns (items, note).
+    Partial results are kept if the run stops early."""
+    headers = {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}
+    keywords = keywords or cfg['keywords']
+    label = f"{country} '{keywords[0]}'" if len(keywords) == 1 else country
+    # Input follows the actor's OpenAPI input schema.
+    body = {'keywords': keywords, 'country': country, 'boards': cfg['boards'][country],
+            'remoteOnly': cfg['remote_only_search'], 'maxJobsPerBoard': cfg['max_jobs_per_board'],
+            'datePosted': date_window(cfg['posted_within_days']), 'includeDetails': True,
+            'onlyWithSalary': cfg['only_with_salary']}
+    if cfg['exclude_title_words']:
+        body['excludeKeywords'] = cfg['exclude_title_words']
+    run = start_run(body, headers, label)
+    run_id, done = run['id'], False
+    try:
+        deadline = time.monotonic() + APIFY_TIMEOUT + 120
+        while time.monotonic() < deadline:
+            time.sleep(10)
+            status = requests.get(f'{API}/actor-runs/{run_id}', headers=headers, timeout=20)
+            status.raise_for_status()
+            run = status.json()['data']
+            if run['status'] in {'SUCCEEDED', 'FAILED', 'ABORTED', 'TIMED-OUT'}:
+                done = True
+                break
+        if not done:
+            requests.post(f'{API}/actor-runs/{run_id}/abort', headers=headers, timeout=20)
+            done = True
+        items = fetch_items(run['defaultDatasetId'], headers)
+    except BaseException:
+        if not done:
+            try: requests.post(f'{API}/actor-runs/{run_id}/abort', headers=headers, timeout=10)
+            except Exception: LOG.exception('Could not abort scraper run')
+        raise
+    cost = run.get('usageTotalUsd')
+    LOG.info('%s scraper %s: %s items, $%s', label, run['status'], len(items), cost)
+    if run['status'] == 'SUCCEEDED':
+        return items, None
+    if not items:
+        raise RuntimeError(f"{label} scraper ended {run['status']} with no results")
+    return items, f"{label} search ended early ({run['status']}); used the {len(items)} ads it had collected."
+
+
+def send(message, password):
+    with smtplib.SMTP_SSL('smtp.gmail.com', 465, context=ssl.create_default_context(), timeout=30) as smtp:
+        smtp.login(os.environ['SMTP_USER'], password.replace(' ', '').strip())
+        smtp.send_message(message)
+
+
+def make_message(jobs, errors, notes, to, title='Job digest'):
+    return digest_email.build(jobs, errors, notes, os.environ['SMTP_USER'], to, TODAY, DASHBOARD, title)
+
+
+def read_secret(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ''
+
+
+def ai_review(candidates, cfg, state, notes, api_key):
+    """Returns (kept, dropped, exhausted). dropped is a list of (job, reason, fit). Falls back to keyword rules on failure."""
+    month = TODAY.strftime('%Y-%m')
+    usage = state.get('ai', {})
+    if usage.get('month') != month: usage = {'month': month, 'spent': 0.0}
+    state['ai'] = usage
+    keyword_only = [j for j in candidates if j['score'] >= cfg['keyword_min_score']]
+    if not cfg['ai_enabled']:
+        notes.append('AI review is switched off; ranked by keyword rules only.')
+        return keyword_only, [], False
+    if not api_key:
+        notes.append('OpenRouter key is not available; ranked by keyword rules only.')
+        return keyword_only, [], False
+    queue, rest = candidates[:cfg['ai_max_jobs']], candidates[cfg['ai_max_jobs']:]
+    reviewer = ai.Reviewer(api_key, cfg['ai_model'], cfg['candidate_profile'], cfg['ai_reasoning_effort'])
+    results = reviewer.review_all([(j, j['description'], j['countries']) for j in queue])
+    usage['spent'] = round(usage['spent'] + reviewer.spent, 4)
+    kept, dropped, failed = [], [], 0
+    for job, verdict in zip(queue, results):
+        if isinstance(verdict, Exception):
+            failed += 1
+            if job['score'] >= cfg['keyword_min_score']:
+                kept.append(dict(job, flags=job['flags'] + ['Not AI-checked']))
+            continue
+        reason = ai.decide(verdict, cfg)
+        if reason:
+            LOG.info('AI dropped %s (%s): %s', job['title'], job['company'], reason)
+            dropped.append((job, reason, verdict['fit_score']))
+            continue
+        kept.append(dict(job, ai=verdict, flags=ai.flags(verdict)))
+    kept += [dict(j, flags=j['flags'] + ['Not AI-checked']) for j in rest if j['score'] >= cfg['keyword_min_score']]
+    if rest:
+        notes.append(f"{len(rest)} more ads were over the {cfg['ai_max_jobs']}-ad AI limit and used keyword rules only.")
+    if reviewer.exhausted:
+        notes.append('OpenRouter credits ran out during this run; the remaining ads used keyword rules only.')
+    notes.append(f"AI review ({cfg['ai_model']}): {len(queue) - failed} checked, {len(dropped)} dropped, "
+                 f'{failed} not checked; cost ${reviewer.spent:.3f} (this month ${usage["spent"]:.2f}).')
+    LOG.info('AI calls=%s spent=%.4f', reviewer.calls, reviewer.spent)
+    return kept, dropped, reviewer.exhausted
+
+
+LEVELS = {'ok': 0, 'low': 1, 'exhausted': 2}
+
+
+def check_alerts(state, cfg, balances, exhausted):
+    """Return alert lines for balances that got worse since the last alert. Each level alerts once until it recovers."""
+    alerts = state.setdefault('alerts', {})
+    lines = []
+    for kind, label, threshold, top_up in (
+            ('apify', 'Apify (job scraping)', cfg['alert_apify_remaining_usd'], 'https://console.apify.com/billing'),
+            ('openrouter', 'OpenRouter (AI review)', cfg['alert_openrouter_remaining_usd'], 'https://openrouter.ai/settings/credits')):
+        b = balances.get(kind)
+        if b is None and kind not in exhausted:
+            continue
+        remaining = b['remaining'] if b else 0.0
+        level = 'exhausted' if kind in exhausted or remaining <= 0.01 else 'low' if remaining < threshold else 'ok'
+        if LEVELS[level] > LEVELS[alerts.get(kind, 'ok')]:
+            detail = f"${remaining:.2f} left" + (f" of ${b['limit']:.2f}" if b else '')
+            if b and b.get('resets'): detail += f", resets {b['resets']}"
+            what = 'is used up' if level == 'exhausted' else f'is below your ${threshold:.2f} alert level'
+            lines.append(f'{label} {what}: {detail}. Top up: {top_up}')
+        alerts[kind] = level
+    return lines
+
+
+def send_alert(lines, password, to):
+    msg = EmailMessage()
+    msg['From'] = os.environ['SMTP_USER']
+    msg['To'] = to
+    msg['Subject'] = 'Job search alert: balance ' + ('used up' if any('used up' in l for l in lines) else 'running low')
+    msg.set_content('\n\n'.join(lines + ['Runs keep going and fall back where they can.' + (f' Settings: {DASHBOARD}' if DASHBOARD else '')]))
+    send(msg, password)
+
+
+def balances_now(token, or_key):
+    out = {}
+    for kind, fn, secret in (('apify', apify_balance, token), ('openrouter', openrouter_balance, or_key)):
+        if not secret:
+            continue
+        try:
+            out[kind] = fn(secret)
+        except Exception as exc:
+            LOG.warning('Could not read %s balance: %s', kind, type(exc).__name__)
+    return out
+
+
+def rank(job):
+    v = job.get('ai')
+    return (-(v['fit_score'] if v else -1), -job['score'], job['title'].lower())
+
+
+def take_run_request(bucket):
+    """Consume a 'Run now' request left by the dashboard. Returns True if one was present."""
+    blob = bucket.blob('run_request.json')
+    try:
+        blob.reload()
+        blob.delete(if_generation_match=blob.generation)
+        return True
+    except (NotFound, PreconditionFailed):
+        return False
+
+
+def due(state, cfg, forced):
+    """Return a reason not to run, or None."""
+    if forced:
+        return None
+    if cfg['paused']:
+        return 'Paused in settings'
+    last = state.get('last_attempt')
+    if last and (TODAY - dt.date.fromisoformat(last)).days < cfg['interval_days']:
+        return f"Last run {last}; next after {cfg['interval_days']} days"
+    return None
+
+
+def public(job):
+    return {k: job.get(k) for k in ('title', 'company', 'location', 'url', 'date', 'country', 'countries', 'score', 'reasons', 'flags', 'ai',
+                                    'salary', 'workplace', 'job_type', 'board', 'also_on')}
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    client = storage.Client()
+    bucket = client.bucket(os.environ['STATE_BUCKET'])
+    cfg, _, cfg_error = config.load(bucket)
+    forced = take_run_request(bucket)
+    blob = bucket.blob('state.json')
+    try:
+        blob.reload()
+        generation = blob.generation
+        state = json.loads(blob.download_as_text(if_generation_match=generation))
+    except NotFound:
+        state, generation = {}, 0
+    skip = due(state, cfg, forced)
+    if skip:
+        LOG.info('Not running: %s', skip)
+        return
+    state['last_attempt'] = TODAY.isoformat()
+    state['last_attempt_at'] = dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+    try:
+        blob.upload_from_string(json.dumps(state), content_type='application/json', if_generation_match=generation)
+    except PreconditionFailed:
+        LOG.info('Another execution is running')
+        return
+    token = read_secret('/secrets/apify/token')
+    password = read_secret('/secrets/mail/password')
+    or_key = read_secret('/secrets/openrouter/key')
+    to = cfg['email_to'] or os.environ['EMAIL_TO']
+
+    def save_state():
+        blob.reload()
+        blob.upload_from_string(json.dumps(state), content_type='application/json', if_generation_match=blob.generation)
+
+    def alert(balances, exhausted=()):
+        state['balances'] = dict(balances, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
+        lines = check_alerts(state, cfg, balances, set(exhausted))
+        if lines:
+            try: send_alert(lines, password, to)
+            except Exception: LOG.exception('Could not send alert email')
+
+    balances = balances_now(token, or_key)
+    if balances.get('apify', {}).get('remaining', 1) <= 0.01:
+        LOG.warning('Apify balance used up; not searching')
+        alert(balances, {'apify'})
+        state['last_skip'] = {'at': TODAY.isoformat(), 'reason': 'Apify balance used up'}
+        save_state()
+        return
+    cutoff = lambda days: (TODAY - dt.timedelta(days=days)).isoformat()
+    seen = {k: v for k, v in state.get('seen', {}).items() if v >= cutoff(90)}
+    # Ads the AI already dropped are not re-reviewed while they can still appear in the search window.
+    rejected = {k: v for k, v in state.get('rejected', {}).items() if v >= cutoff(30)}
+    found, errors, notes = {}, [], []
+    if cfg_error: notes.append(cfg_error)
+    # One run per country, or per (country, keyword) when running in parallel: each keyword takes minutes per run.
+    parallel = cfg['apify_parallel_runs']
+    groups = [None] if parallel == 1 else [[k] for k in cfg['keywords']]
+    tasks = [(c, g) for c in cfg['countries'] for g in groups]
+    with ThreadPoolExecutor(max_workers=min(parallel, len(tasks)) if parallel > 1 else len(cfg['countries'])) as pool:
+        futures = [(c, g, pool.submit(fetch_country, c, token, cfg, g)) for c, g in tasks]
+    min_score = cfg['prefilter_min_score'] if cfg['ai_enabled'] else cfg['keyword_min_score']
+    for country, group, future in futures:
+        label = f"{country} '{group[0]}'" if group else country
+        try:
+            rows, note = future.result()
+        except Exception as exc:
+            LOG.exception('%s search failed', label)
+            errors.append(f'{label} search failed: {exc}')
+            continue
+        if note: notes.append(note)
+        for row in rows:
+            parsed = classify(row, country, cfg, min_score=min_score)
+            if not parsed or not parsed['url'] or not parsed['date']:
+                continue
+            try: posted = dt.date.fromisoformat(parsed['date'])
+            except ValueError: continue
+            if not TODAY - dt.timedelta(days=cfg['posted_within_days']) <= posted <= TODAY:
+                continue
+            add_candidate(found, parsed, seen, rejected)
+    candidates = sorted(found.values(), key=lambda x: (-x['score'], x['title'].lower()))
+    kept, dropped, ai_exhausted = ai_review(candidates, cfg, state, notes, or_key)
+    for job, _, _ in dropped: rejected[key(job)] = TODAY.isoformat()
+    jobs = sorted(kept, key=rank)[:cfg['max_email_jobs']]
+    balances = balances_now(token, or_key)
+    alert(balances, ['openrouter'] if ai_exhausted else [])
+    if balances:
+        notes.append('Balances: ' + '; '.join(f"{k} ${b['remaining']:.2f} left" for k, b in balances.items()))
+    send(make_message(jobs, errors, notes, to, cfg['digest_title']), password)
+    for job in jobs: seen[key(job)] = TODAY.isoformat()
+    state['seen'] = seen
+    state['rejected'] = rejected
+    state['last_sent'] = TODAY.isoformat()
+    save_state()
+    digest = {'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'forced': forced,
+              'candidates': len(candidates), 'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
+              'dropped': [{'title': j['title'], 'company': j['company'], 'url': j['url'], 'country': '/'.join(j['countries']),
+                           'reason': reason, 'fit': fit} for j, reason, fit in dropped]}
+    bucket.blob('digest.json').upload_from_string(json.dumps(digest), content_type='application/json')
+    LOG.info('Sent digest with %s jobs and %s search errors', len(jobs), len(errors))
+
+
+if __name__ == '__main__':
+    main()

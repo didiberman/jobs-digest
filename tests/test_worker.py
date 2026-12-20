@@ -1,0 +1,328 @@
+import json
+import unittest
+from unittest.mock import MagicMock, patch
+
+from tests import paths  # noqa: F401
+import ai
+import config
+import main
+
+CFG = dict(config.DEFAULTS)
+
+DESCRIPTION = ('Build a platform using AWS EKS Kubernetes Terraform Terragrunt and GitOps. '
+               'This position is fully remote within Germany. English is our working language. '
+               'Work with our engineering team to maintain and improve our production systems.')
+
+
+def job(desc=DESCRIPTION, location='Germany', title='Platform Engineer'):
+    return {'title': title, 'description': desc, 'company': 'Example', 'location': location,
+            'url': 'https://example.com/job/1', 'postedAt': '2026-12-19'}
+
+
+class MatchingTests(unittest.TestCase):
+    def test_exact_stack_scores_high(self):
+        item = main.classify(job(), 'DE', CFG, 7)
+        self.assertGreaterEqual(item['score'], 19)
+        self.assertIn('terragrunt', item['reasons'])
+        self.assertEqual(item['flags'], [])
+
+    def test_clearance_excluded_even_when_only_preferred(self):
+        self.assertIsNone(main.classify(job(DESCRIPTION + ' Existing SC clearance preferred.'), 'GB', CFG, 7))
+
+    def test_fluent_german_excluded(self):
+        self.assertIsNone(main.classify(job(DESCRIPTION + ' Fluent German required.'), 'DE', CFG, 7))
+
+    def test_non_target_country_excluded(self):
+        self.assertIsNone(main.classify(job(location='Portugal'), 'DE', CFG, 7))
+
+    def test_frequent_office_excluded(self):
+        self.assertIsNone(main.classify(job(DESCRIPTION + ' Three days per week in the office.'), 'GB', CFG, 7))
+
+    def test_ambiguous_office_flagged(self):
+        item = main.classify(job(DESCRIPTION + ' Occasional office visits required.'), 'DE', CFG, 7)
+        self.assertIn('Confirm office and travel frequency', item['flags'])
+
+    def test_same_job_in_two_countries_is_merged(self):
+        found = {}
+        de, gb = main.classify(job(), 'DE', CFG, 7), main.classify(job(location='United Kingdom'), 'GB', CFG, 7)
+        main.add_candidate(found, gb, {}, {})
+        main.add_candidate(found, de, {}, {})
+        self.assertEqual(len(found), 1)
+        self.assertEqual(next(iter(found.values()))['countries'], ['GB', 'DE'])
+
+    def test_previously_emailed_under_old_country_key_is_skipped(self):
+        import hashlib
+        de = main.classify(job(), 'DE', CFG, 7)
+        old = hashlib.sha256(b'example|platformengineer|DE').hexdigest()
+        found = {}
+        main.add_candidate(found, de, {old: '2026-12-01'}, {})
+        self.assertEqual(found, {})
+
+    def test_duplicate_identity_ignores_case_and_punctuation(self):
+        a = main.classify(job(), 'DE', CFG, 7)
+        b = dict(a, company='EXAMPLE', title='Platform engineer')
+        self.assertEqual(main.key(a), main.key(b))
+
+    def test_board_workplace_field_drops_hybrid(self):
+        self.assertIsNone(main.classify(dict(job(), workplace='Hybrid'), 'DE', CFG, 7))
+        self.assertIsNotNone(main.classify(dict(job(), workplace='Hybrid'), 'DE', dict(CFG, require_fully_remote=False), 7))
+        self.assertIsNotNone(main.classify(dict(job(), workplace='Remote'), 'DE', CFG, 7))
+
+    def test_job_type_contract(self):
+        item = main.classify(dict(job(), jobType='Contract'), 'GB', CFG, 7)
+        self.assertIn('Contract role', item['flags'])
+        self.assertIsNone(main.classify(dict(job(), jobType='Contractor'), 'GB', dict(CFG, exclude_contract=True), 7))
+
+    def test_salary_object_formatted(self):
+        self.assertEqual(main.salary_text({'min': 70000, 'max': 85000, 'currency': 'GBP', 'period': 'year'}), 'GBP 70,000–85,000 / year')
+        self.assertEqual(main.salary_text({'min': 500, 'max': 500, 'currency': 'GBP', 'period': 'day'}), 'GBP 500 / day')
+        self.assertEqual(main.salary_text(None), '')
+        self.assertEqual(main.classify(dict(job(), salary={'min': 1, 'currency': 'EUR'}), 'DE', CFG, 7)['salary'], 'EUR 1')
+
+
+def fake_response(status=200, data=None):
+    r = MagicMock()
+    r.status_code, r.ok = status, status < 400
+    r.json.return_value = data
+    if status >= 400:
+        r.raise_for_status.side_effect = main.requests.HTTPError(str(status))
+    return r
+
+
+class ApifyTests(unittest.TestCase):
+    def run_fetch(self, final_status, items, post_status=200, cfg=None):
+        calls = {}
+        def post(url, **kw):
+            calls.setdefault('post', []).append((url, kw))
+            if url.endswith('/runs'):
+                if post_status != 200:
+                    return fake_response(post_status, {'error': {'message': 'Field input.boards.4 must be equal to one of the allowed values'}})
+                return fake_response(201, {'data': {'id': 'r1', 'status': 'RUNNING'}})
+            return fake_response(200, {})
+        def get(url, **kw):
+            if '/actor-runs/' in url:
+                return fake_response(200, {'data': {'id': 'r1', 'status': final_status, 'defaultDatasetId': 'd1', 'usageTotalUsd': 0.3}})
+            return fake_response(200, items)
+        with patch.object(main.requests, 'post', side_effect=post), patch.object(main.requests, 'get', side_effect=get), \
+             patch.object(main.time, 'sleep'):
+            result = main.fetch_country('GB', 't', cfg or CFG)
+        return result, calls
+
+    def test_request_body_matches_actor_schema(self):
+        cfg = dict(CFG, posted_within_days=7, only_with_salary=True)
+        _, calls = self.run_fetch('SUCCEEDED', [])
+        (url, kw), = calls['post']
+        body = kw['json']
+        self.assertNotIn('maxTotalChargeUsd', kw['params'])
+        self.assertEqual(body['datePosted'], 'month')
+        self.assertTrue(body['remoteOnly'])
+        self.assertEqual(body['excludeKeywords'], CFG['exclude_title_words'])
+        _, calls = self.run_fetch('SUCCEEDED', [], cfg=cfg)
+        self.assertEqual(calls['post'][0][1]['json']['datePosted'], 'week')
+        self.assertTrue(calls['post'][0][1]['json']['onlyWithSalary'])
+        allowed = {'keywords', 'country', 'location', 'remoteOnly', 'maxJobsPerBoard', 'datePosted', 'boards',
+                   'includeDetails', 'onlyWithSalary', 'excludeKeywords', 'proxyConfiguration'}
+        self.assertLessEqual(set(body), allowed)
+        self.assertLessEqual(set(body['boards']), {'linkedin', 'indeed', 'seek', 'stepstone', 'xing', 'wttj', 'dice', 'reed', 'remote'})
+        self.assertEqual(body['boards'], CFG['boards']['GB'])
+
+    def test_partial_results_kept_when_run_stops_early(self):
+        (items, note), _ = self.run_fetch('ABORTED', [{'title': 'x'}] * 3)
+        self.assertEqual(len(items), 3)
+        self.assertIn('ended early', note)
+
+    def test_stopped_run_with_nothing_is_an_error(self):
+        with self.assertRaises(RuntimeError): self.run_fetch('FAILED', [])
+
+    def test_waits_for_free_run_slot(self):
+        busy = fake_response(402, {'error': {'message': 'By launching this job you will exceed the limit of concurrent Actor runs'}})
+        started = fake_response(201, {'data': {'id': 'r1', 'status': 'RUNNING'}})
+        with patch.object(main.requests, 'post', side_effect=[busy, busy, started]) as post, patch.object(main.time, 'sleep'):
+            self.assertEqual(main.start_run({}, {}, 'DE')['id'], 'r1')
+        self.assertEqual(post.call_count, 3)
+
+    def test_single_keyword_label_and_body(self):
+        _, calls = self.run_fetch('SUCCEEDED', [{'title': 'x'}], cfg=CFG)
+        (items, note), calls = self.run_fetch('TIMED-OUT', [{'title': 'x'}])
+        self.assertIn('GB search ended early', note)
+        with patch.object(main.requests, 'post', side_effect=lambda url, **kw: fake_response(201, {'data': {'id': 'r', 'status': 'RUNNING'}}) if url.endswith('/runs') else fake_response()) as post, \
+             patch.object(main.requests, 'get', side_effect=lambda url, **kw: fake_response(200, {'data': {'status': 'TIMED-OUT', 'defaultDatasetId': 'd'}}) if '/actor-runs/' in url else fake_response(200, [{'t': 1}])), \
+             patch.object(main.time, 'sleep'):
+            items, note = main.fetch_country('DE', 't', CFG, ['kubernetes'])
+        self.assertEqual(post.call_args_list[0][1]['json']['keywords'], ['kubernetes'])
+        self.assertIn("DE 'kubernetes' search ended early", note)
+
+    def test_rejected_input_reports_apify_message(self):
+        with self.assertRaises(RuntimeError) as ctx: self.run_fetch('SUCCEEDED', [], post_status=400)
+        self.assertIn('allowed values', str(ctx.exception))
+
+
+class AlertTests(unittest.TestCase):
+    def test_alerts_escalate_once_and_reset(self):
+        state = {}
+        low = {'apify': {'remaining': 0.5, 'limit': 5, 'resets': '2026-12-22'}, 'openrouter': {'remaining': 10, 'limit': 95}}
+        lines = main.check_alerts(state, CFG, low, set())
+        self.assertEqual(len(lines), 1)
+        self.assertIn('Apify', lines[0])
+        self.assertEqual(main.check_alerts(state, CFG, low, set()), [])
+        gone = dict(low, apify={'remaining': 0.0, 'limit': 5})
+        self.assertIn('used up', main.check_alerts(state, CFG, gone, set())[0])
+        main.check_alerts(state, CFG, dict(low, apify={'remaining': 4, 'limit': 5}), set())
+        self.assertEqual(state['alerts']['apify'], 'ok')
+
+    def test_openrouter_402_marks_exhausted(self):
+        state = {}
+        lines = main.check_alerts(state, CFG, {}, {'openrouter'})
+        self.assertIn('OpenRouter', lines[0])
+        self.assertEqual(state['alerts']['openrouter'], 'exhausted')
+
+
+def verdict(**over):
+    v = {'ad_language': 'english', 'fully_remote': 'yes', 'country_ok': 'yes', 'other_language': 'not_mentioned',
+         'clearance': 'not_mentioned', 'employment': 'permanent', 'seniority': 'senior', 'office_travel': 'none stated',
+         'salary': 'not stated', 'fit_score': 8, 'summary': 'EKS platform role.', 'why': 'Core stack.', 'concerns': []}
+    v.update(over)
+    return v
+
+
+class AiTests(unittest.TestCase):
+    def test_parse_clamps_and_defaults(self):
+        out = ai.parse('```json\n' + json.dumps(verdict(fit_score=42, fully_remote='maybe', concerns=['a', 'b', 'c', 'd'])) + '\n```')
+        self.assertEqual(out['fit_score'], 10)
+        self.assertEqual(out['fully_remote'], 'unclear')
+        self.assertEqual(len(out['concerns']), 2)
+
+    def test_parse_rejects_missing_score(self):
+        with self.assertRaises(ValueError): ai.parse(json.dumps(verdict(fit_score=None)))
+
+    def test_decide_hard_rules(self):
+        self.assertIsNone(ai.decide(verdict(), CFG))
+        self.assertIsNone(ai.decide(verdict(fully_remote='unclear', other_language='preferred'), CFG))
+        for over in [{'ad_language': 'other'}, {'fully_remote': 'no'}, {'country_ok': 'no'},
+                     {'other_language': 'required'}, {'clearance': 'required'}, {'fit_score': 4}]:
+            self.assertIsNotNone(ai.decide(verdict(**over), CFG), over)
+
+    def test_flags_for_unclear(self):
+        self.assertIn('Confirm fully remote', ai.flags(verdict(fully_remote='unclear')))
+
+    def test_reviewer_tracks_cost_and_stops_on_402(self):
+        r = ai.Reviewer('k', 'm', config.CANDIDATE)
+        ok = fake_response(200, {'choices': [{'message': {'content': json.dumps(verdict())}}], 'usage': {'cost': 0.02}})
+        with patch.object(ai.requests, 'post', side_effect=[ok, fake_response(402, {})]) as post:
+            results = r.review_all([(job() | {'date': '2026-12-19'}, DESCRIPTION, 'DE')] * 4, workers=1)
+        self.assertEqual(results[0]['fit_score'], 8)
+        self.assertTrue(all(isinstance(x, ai.CreditsExhausted) for x in results[1:]))
+        self.assertEqual(post.call_count, 2)
+        self.assertTrue(r.exhausted)
+        self.assertAlmostEqual(r.spent, 0.02)
+
+
+class AiReviewFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.strong = main.classify(job(), 'DE', CFG, 7)
+        self.weak = dict(self.strong, title='Cloud Engineer', score=5)
+
+    def run_review(self, results):
+        state, notes = {}, []
+        with patch.object(main.ai.Reviewer, 'review_all', return_value=results):
+            kept, dropped, _ = main.ai_review([self.strong, self.weak], CFG, state, notes, 'key')
+        return kept, dropped, state, notes
+
+    def test_ai_drop_and_keep(self):
+        kept, dropped, state, notes = self.run_review([verdict(fully_remote='no'), verdict(fit_score=7)])
+        self.assertEqual([j['title'] for j in kept], ['Cloud Engineer'])
+        self.assertEqual([main.key(j) for j, _, _ in dropped], [main.key(self.strong)])
+        self.assertIn('AI review', notes[-1])
+
+    def test_ai_failure_falls_back_to_regex_threshold(self):
+        kept, dropped, _, _ = self.run_review([RuntimeError('x'), RuntimeError('x')])
+        self.assertEqual([j['title'] for j in kept], ['Platform Engineer'])
+        self.assertIn('Not AI-checked', kept[0]['flags'])
+        self.assertEqual(dropped, [])
+
+    def test_no_key_uses_keyword_threshold(self):
+        notes = []
+        kept, _, _ = main.ai_review([self.strong, self.weak], CFG, {}, notes, '')
+        self.assertEqual(len(kept), 1)
+        self.assertIn('not available', notes[0])
+
+    def test_message_includes_ai_fields(self):
+        j = dict(self.strong, ai=verdict(), flags=[])
+        with patch.dict(main.os.environ, {'SMTP_USER': 'a@example.com', 'EMAIL_TO': 'b@example.com'}):
+            msg = main.make_message([j], [], ['note'], 'b@example.com')
+        text, html = msg.get_body(('plain',)).get_content(), msg.get_body(('html',)).get_content()
+        self.assertIn('[8/10]', text)
+        self.assertIn('EKS platform role.', text)
+        self.assertIn('Strong matches', html)
+        self.assertIn('✓ Fully remote', html)
+        self.assertEqual(msg['Subject'], f"Job digest: 1 strong match · 1 new ({main.TODAY.strftime('%-d %b')})")
+
+    def test_email_escapes_and_drops_unsafe_links(self):
+        j = dict(self.strong, title='<b>x</b>', url='javascript:alert(1)', ai=verdict(summary='<script>'), flags=[])
+        with patch.dict(main.os.environ, {'SMTP_USER': 'a@example.com'}):
+            html = main.make_message([j], [], [], 'b@example.com').get_body(('html',)).get_content()
+        self.assertNotIn('<script>', html)
+        self.assertNotIn('javascript:', html)
+        self.assertIn('&lt;b&gt;x&lt;/b&gt;', html)
+
+    def test_email_groups_by_fit_and_handles_unchecked(self):
+        jobs = [dict(self.strong, ai=verdict(fit_score=9), flags=[]), dict(self.strong, title='B', ai=verdict(fit_score=6), flags=[]),
+                dict(self.strong, title='C', ai=None, flags=['Not AI-checked'])]
+        with patch.dict(main.os.environ, {'SMTP_USER': 'a@example.com'}):
+            text = main.make_message(jobs, ['DE failed'], [], 'b@example.com').get_body(('plain',)).get_content()
+        self.assertLess(text.index('STRONG MATCHES'), text.index('GOOD MATCHES'))
+        self.assertLess(text.index('GOOD MATCHES'), text.index('WORTH A LOOK'))
+        self.assertIn('Not checked by AI', text)
+        self.assertIn('DE failed', text)
+
+    def test_ai_disabled_uses_keyword_threshold(self):
+        notes = []
+        kept, _, _ = main.ai_review([self.strong, self.weak], dict(CFG, ai_enabled=False), {}, notes, 'key')
+        self.assertEqual([j['title'] for j in kept], ['Platform Engineer'])
+        self.assertIn('switched off', notes[0])
+
+
+class GeneralSearchTests(unittest.TestCase):
+    def test_custom_keyword_rules_for_another_field(self):
+        cfg = config.validate({'countries': ['US'], 'title_terms': ['designer'], 'required_terms': ['figma'],
+                               'skill_points': 'figma = 5\nux research, user research = 3', 'keyword_min_score': 5, 'prefilter_min_score': 5})
+        ad = job('Lead product design for our app in Figma, run UX research and ship weekly. ' * 3, location='Remote, United States', title='Senior Product Designer')
+        item = main.classify(ad, 'US', cfg, 5)
+        self.assertEqual(item['score'], 8)
+        self.assertEqual(item['reasons'], ['figma', 'ux research'])
+        self.assertIsNone(main.classify(dict(ad, title='Backend Engineer'), 'US', cfg, 5))
+
+    def test_ads_limited_to_unsearched_country_dropped(self):
+        cfg = dict(CFG, countries=['GB'])
+        self.assertIsNone(main.classify(job(DESCRIPTION + ' Remote, Poland only.'), 'GB', cfg, 7))
+        self.assertIsNone(main.classify(job(location='Lisbon, Portugal'), 'GB', cfg, 7))
+        self.assertIsNotNone(main.classify(job(location='Remote, Europe'), 'GB', cfg, 7))
+
+    def test_eligibility_flag_names_country(self):
+        item = main.classify(job(DESCRIPTION.replace('within Germany', 'from home'), location='Remote'), 'GB', CFG, 7)
+        self.assertIn('Confirm you can work from United Kingdom', item['flags'])
+
+
+class SettingsInWorkerTests(unittest.TestCase):
+    def test_contract_toggle(self):
+        self.assertIsNone(ai.decide(verdict(employment='contract'), CFG))
+        self.assertEqual(ai.decide(verdict(employment='contract'), dict(CFG, exclude_contract=True)), 'contract role')
+
+    def test_min_fit_lever(self):
+        self.assertIsNone(ai.decide(verdict(fit_score=6), CFG))
+        self.assertIsNotNone(ai.decide(verdict(fit_score=6), dict(CFG, ai_min_fit=7)))
+
+    def test_clearance_toggle_in_keyword_pass(self):
+        text = DESCRIPTION + ' Existing SC clearance preferred.'
+        self.assertIsNone(main.classify(job(text), 'GB', CFG, 7))
+        self.assertIsNotNone(main.classify(job(text), 'GB', dict(CFG, exclude_clearance=False), 7))
+
+    def test_due_respects_pause_interval_and_force(self):
+        today = main.TODAY.isoformat()
+        self.assertIsNone(main.due({}, CFG, False))
+        self.assertIn('Paused', main.due({}, dict(CFG, paused=True), False))
+        self.assertIsNotNone(main.due({'last_attempt': today}, CFG, False))
+        self.assertIsNone(main.due({'last_attempt': today}, dict(CFG, paused=True), True))
+
+
+if __name__ == '__main__': unittest.main()

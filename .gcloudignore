@@ -1,0 +1,11 @@
+# Only what the images need is uploaded to Cloud Build.
+*
+!cloudbuild.yaml
+!shared/
+!shared/**
+!worker/
+!worker/**
+!dashboard/
+!dashboard/**
+**/__pycache__
+**/*.pyc

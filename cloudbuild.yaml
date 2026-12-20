@@ -1,0 +1,8 @@
+# Builds one component's image from the repo root so it can include shared/.
+# Usage: gcloud builds submit --config=cloudbuild.yaml --substitutions=_DOCKERFILE=worker/Dockerfile,_IMAGE=...
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ['build', '-f', '${_DOCKERFILE}', '-t', '${_IMAGE}', '.']
+images: ['${_IMAGE}']
+options:
+  logging: GCS_ONLY

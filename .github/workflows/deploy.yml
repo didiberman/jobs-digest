@@ -1,0 +1,183 @@
+name: Test and deploy
+on:
+  push:
+    branches: [main]
+    # Docs, tests-only and Cloudflare changes never trigger a deploy.
+    paths:
+      - worker/**
+      - dashboard/**
+      - shared/**
+      - cloudbuild.yaml
+      - .gcloudignore
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+    inputs:
+      target:
+        description: What to deploy
+        type: choice
+        options: [both, worker, dashboard]
+        default: both
+permissions:
+  contents: read
+  id-token: write
+# Account-specific values live in repository secrets so they stay out of the code and are masked in public logs.
+# See README "Deploy your own" for the list.
+env:
+  PROJECT: ${{ secrets.GCP_PROJECT_ID }}
+  # Optional repository variables; defaults shown.
+  REGION: ${{ vars.GCP_REGION || 'europe-west3' }}
+  SCHEDULE_TIMEZONE: ${{ vars.SCHEDULE_TIMEZONE || 'Europe/Berlin' }}
+  REGISTRY: ${{ vars.GCP_REGION || 'europe-west3' }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/jobs-digest
+  WIF_PROVIDER: projects/${{ secrets.GCP_PROJECT_NUMBER }}/locations/global/workloadIdentityPools/jobs-digest-github/providers/github
+  SA_DOMAIN: ${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+  DEPLOYER: jobs-digest-deployer@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+  BUILDER: projects/${{ secrets.GCP_PROJECT_ID }}/serviceAccounts/jobs-digest-builder@${{ secrets.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+  BUILD_BUCKET: gs://${{ secrets.BUILD_BUCKET }}
+  STATE_BUCKET: ${{ secrets.STATE_BUCKET }}
+  EMAIL_TO: ${{ secrets.EMAIL_TO }}
+  SMTP_USER: ${{ secrets.SMTP_USER }}
+  DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      worker: ${{ steps.diff.outputs.worker }}
+      dashboard: ${{ steps.diff.outputs.dashboard }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          TARGET: ${{ inputs.target }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_dispatch ]; then
+            w=false; d=false
+            case "$TARGET" in both) w=true; d=true;; worker) w=true;; dashboard) d=true;; esac
+          elif [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            # First push or force-push: no reliable base, deploy everything.
+            w=true; d=true
+          else
+            files="$(git diff --name-only "$BEFORE" "$GITHUB_SHA")"
+            echo "$files"
+            shared='^(shared/|cloudbuild\.yaml$|\.gcloudignore$|\.github/workflows/deploy\.yml$)'
+            w=false; d=false
+            grep -Eq "$shared|^worker/" <<<"$files" && w=true
+            grep -Eq "$shared|^dashboard/" <<<"$files" && d=true
+          fi
+          echo "worker=$w" >> "$GITHUB_OUTPUT"
+          echo "dashboard=$d" >> "$GITHUB_OUTPUT"
+          echo "Deploy worker=$w dashboard=$d"
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.worker == 'true' || needs.changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          python3 -m pip install -q -r worker/requirements.txt -r dashboard/requirements.txt
+          python3 -m unittest discover -v -s tests -t .
+
+  worker:
+    needs: [changes, test]
+    if: needs.changes.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: jobs-digest-worker
+      cancel-in-progress: false
+    env:
+      IMAGE: ${{ vars.GCP_REGION || 'europe-west3' }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/jobs-digest/worker:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Build worker image from the exact commit
+        run: |
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          git diff --exit-code
+          gcloud builds submit . --project=$PROJECT --region=$REGION --config=cloudbuild.yaml \
+            --substitutions=_DOCKERFILE=worker/Dockerfile,_IMAGE=$IMAGE \
+            --service-account=$BUILDER \
+            --gcs-source-staging-dir=$BUILD_BUCKET/source --gcs-log-dir=$BUILD_BUCKET/logs --quiet
+      - name: Deploy job and reconcile schedule
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Do not let a queued or manual run deploy an older main commit.
+          current="$(gh api repos/${GITHUB_REPOSITORY}/commits/main --jq .sha)"
+          if [ "$current" != "$GITHUB_SHA" ]; then echo 'Newer main exists; skipping stale deployment'; exit 0; fi
+          digest="$(gcloud artifacts docker images describe "$IMAGE" --project=$PROJECT --format='value(image_summary.digest)')"
+          test -n "$digest"
+          gcloud run jobs deploy jobs-digest --project=$PROJECT --region=$REGION \
+            --image="$REGISTRY/worker@$digest" \
+            --service-account=jobs-digest-runner@$SA_DOMAIN \
+            --set-secrets=/secrets/apify/token=jobs-digest-apify:latest,/secrets/mail/password=jobs-digest-gmail:latest,/secrets/openrouter/key=${{ vars.OPENROUTER_SECRET || 'jobs-digest-openrouter' }}:latest \
+            --set-env-vars=STATE_BUCKET=$STATE_BUCKET,EMAIL_TO=$EMAIL_TO,SMTP_USER=$SMTP_USER,DASHBOARD_URL=$DASHBOARD_URL \
+            --tasks=1 --parallelism=1 --max-retries=0 --task-timeout=3600s --memory=512Mi --cpu=1 --quiet
+          for sa in jobs-digest-scheduler jobs-digest-dashboard; do
+            gcloud run jobs add-iam-policy-binding jobs-digest --project=$PROJECT --region=$REGION \
+              --member=serviceAccount:$sa@$SA_DOMAIN --role=roles/run.invoker --quiet >/dev/null
+          done
+          uri="https://run.googleapis.com/v2/projects/$PROJECT/locations/$REGION/jobs/jobs-digest:run"
+          if gcloud scheduler jobs describe jobs-digest --project=$PROJECT --location=$REGION >/dev/null 2>&1; then
+            action=update
+          else
+            action=create
+          fi
+          gcloud scheduler jobs "$action" http jobs-digest --project=$PROJECT --location=$REGION \
+            --schedule='0 9 * * *' --time-zone="$SCHEDULE_TIMEZONE" --http-method=POST --uri="$uri" \
+            --oauth-service-account-email=jobs-digest-scheduler@$SA_DOMAIN \
+            --oauth-token-scope=https://www.googleapis.com/auth/cloud-platform \
+            --message-body='{}' --quiet
+
+  dashboard:
+    needs: [changes, test]
+    if: needs.changes.outputs.dashboard == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: jobs-digest-dashboard
+      cancel-in-progress: false
+    env:
+      IMAGE: ${{ vars.GCP_REGION || 'europe-west3' }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/jobs-digest/dashboard:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.DEPLOYER }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f # v2
+      - name: Build dashboard image from the exact commit
+        run: |
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          git diff --exit-code
+          gcloud builds submit . --project=$PROJECT --region=$REGION --config=cloudbuild.yaml \
+            --substitutions=_DOCKERFILE=dashboard/Dockerfile,_IMAGE=$IMAGE \
+            --service-account=$BUILDER \
+            --gcs-source-staging-dir=$BUILD_BUCKET/source --gcs-log-dir=$BUILD_BUCKET/logs --quiet
+      - name: Deploy dashboard service
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current="$(gh api repos/${GITHUB_REPOSITORY}/commits/main --jq .sha)"
+          if [ "$current" != "$GITHUB_SHA" ]; then echo 'Newer main exists; skipping stale deployment'; exit 0; fi
+          digest="$(gcloud artifacts docker images describe "$IMAGE" --project=$PROJECT --format='value(image_summary.digest)')"
+          test -n "$digest"
+          # Public at the network level; the app itself requires the password.
+          gcloud run deploy jobs-digest-dashboard --project=$PROJECT --region=$REGION \
+            --image="$REGISTRY/dashboard@$digest" \
+            --service-account=jobs-digest-dashboard@$SA_DOMAIN \
+            --set-secrets=/secrets/dashboard-password/value=jobs-digest-dashboard-password:latest,/secrets/dashboard-session/value=jobs-digest-dashboard-session:latest \
+            --set-env-vars=STATE_BUCKET=$STATE_BUCKET,EMAIL_TO=$EMAIL_TO,GCP_PROJECT=$PROJECT,GCP_REGION=$REGION,JOB_NAME=jobs-digest,SCHEDULE_TIMEZONE=$SCHEDULE_TIMEZONE \
+            --allow-unauthenticated --min-instances=0 --max-instances=1 --memory=256Mi --cpu=1 --concurrency=20 --quiet

@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+.venv/
+gha-creds-*.json
+.env

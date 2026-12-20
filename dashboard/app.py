@@ -1,0 +1,306 @@
+"""Password-protected settings dashboard for the job digest."""
+import base64
+import datetime as dt
+import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from functools import wraps
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
+
+import google.auth
+import requests
+from flask import Flask, abort, flash, redirect, render_template, request, session
+from google.api_core.exceptions import NotFound, PreconditionFailed
+from google.auth.transport.requests import AuthorizedSession
+from google.cloud import storage
+
+import config
+
+LOG = logging.getLogger('dashboard')
+TZ = ZoneInfo(os.environ.get('SCHEDULE_TIMEZONE', 'Europe/Berlin'))
+PROJECT = os.environ.get('GCP_PROJECT', '')
+REGION = os.environ.get('GCP_REGION', 'europe-west3')
+JOB = os.environ.get('JOB_NAME', 'jobs-digest')
+
+
+def read_secret(path):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return ''
+
+
+app = Flask(__name__)
+app.secret_key = read_secret('/secrets/dashboard-session/value') or secrets.token_urlsafe(32)
+app.config.update(SESSION_COOKIE_NAME='__Host-jobs', SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
+                  SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=12))
+_bucket = None
+_failures = {}
+_lock = threading.Lock()
+_models = {'at': 0, 'items': {}}
+
+
+def bucket():
+    global _bucket
+    if _bucket is None:
+        _bucket = storage.Client().bucket(os.environ['STATE_BUCKET'])
+    return _bucket
+
+
+def read_json(name):
+    try:
+        return json.loads(bucket().blob(name).download_as_text())
+    except NotFound:
+        return {}
+
+
+def check_password(candidate):
+    stored = read_secret('/secrets/dashboard-password/value')
+    try:
+        _, n, r, p, salt, digest = stored.split('$')
+        got = hashlib.scrypt(candidate.encode(), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p), dklen=32)
+        return hmac.compare_digest(got, base64.b64decode(digest))
+    except (ValueError, TypeError):
+        LOG.error('Dashboard password hash missing or malformed')
+        return False
+
+
+def client_ip():
+    return (request.headers.get('CF-Connecting-IP') or request.headers.get('X-Forwarded-For', '').split(',')[0]
+            or request.remote_addr or '?').strip()
+
+
+def too_many_failures(ip):
+    now = time.time()
+    with _lock:
+        for k in [k for k, (_, t) in _failures.items() if now - t > 900]:
+            del _failures[k]
+        count, _ = _failures.get(ip, (0, now))
+        total = sum(c for c, _ in _failures.values())
+    return count >= 5 or total >= 30
+
+
+def note_failure(ip):
+    with _lock:
+        count, first = _failures.get(ip, (0, time.time()))
+        _failures[ip] = (count + 1, first)
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not session.get('auth'):
+            return redirect('/login')
+        return view(*args, **kwargs)
+    return wrapper
+
+
+@app.before_request
+def csrf_protect():
+    if request.method != 'POST':
+        return
+    # Browsers send "Origin: null" in some privacy modes; the CSRF token below still guards every other form.
+    origin = request.headers.get('Origin')
+    allowed = {request.headers.get('X-Forwarded-Host'), request.host}
+    if origin and origin != 'null' and urlparse(origin).netloc not in allowed:
+        abort(403)
+    if request.path != '/login' and not hmac.compare_digest(request.form.get('csrf', ''), session.get('csrf', '-')):
+        abort(403)
+
+
+@app.after_request
+def headers(resp):
+    resp.headers['X-Frame-Options'] = 'DENY'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    # same-origin (not no-referrer) so browsers send the real Origin on our own form posts.
+    resp.headers['Referrer-Policy'] = 'same-origin'
+    resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'"
+    return resp
+
+
+@app.get('/healthz')
+def healthz():
+    return 'ok'
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        ip = client_ip()
+        if too_many_failures(ip):
+            time.sleep(1)
+            return render_template('login.html', error='Too many attempts. Try again in 15 minutes.'), 429
+        if check_password(request.form.get('password', '')):
+            session.clear()
+            session.permanent = True
+            session['auth'] = True
+            session['csrf'] = secrets.token_urlsafe(24)
+            return redirect('/')
+        note_failure(ip)
+        time.sleep(1)
+        return render_template('login.html', error='Wrong password.'), 401
+    return render_template('login.html', error=None)
+
+
+@app.post('/logout')
+@login_required
+def logout():
+    session.clear()
+    return redirect('/login')
+
+
+def openrouter_models():
+    if time.time() - _models['at'] > 3600:
+        try:
+            data = requests.get('https://openrouter.ai/api/v1/models', timeout=10).json()['data']
+            _models['items'] = {m['id']: m for m in data if 'structured_outputs' in (m.get('supported_parameters') or [])}
+            _models['at'] = time.time()
+        except Exception:
+            LOG.warning('Could not load OpenRouter models')
+    return _models['items']
+
+
+def model_price(model_id):
+    m = openrouter_models().get(model_id)
+    if not m:
+        return None
+    p = m.get('pricing', {})
+    try:
+        return f"${float(p['prompt']) * 1e6:.2f} in / ${float(p['completion']) * 1e6:.2f} out per million tokens"
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def next_run(state, cfg):
+    if cfg['paused']:
+        return 'Paused'
+    now = dt.datetime.now(TZ)
+    day = now.date()
+    last = state.get('last_attempt')
+    if last:
+        day = max(day, dt.date.fromisoformat(last) + dt.timedelta(days=cfg['interval_days']))
+    slot = dt.datetime.combine(day, dt.time(9), TZ)
+    if slot <= now:
+        slot += dt.timedelta(days=1)
+    return slot.strftime('%a %d %b, 09:00 ') + TZ.key.split('/')[-1].replace('_', ' ')
+
+
+@app.get('/')
+@login_required
+def index():
+    cfg, generation, cfg_error = config.load(bucket())
+    state, digest = read_json('state.json'), read_json('digest.json')
+    month = dt.date.today().strftime('%Y-%m')
+    ai_use = state.get('ai', {}) if state.get('ai', {}).get('month') == month else {}
+    pending = bucket().blob('run_request.json').exists()
+    status = {
+        'last_attempt': state.get('last_attempt_at') or state.get('last_attempt'),
+        'last_sent': state.get('last_sent'),
+        'failed': bool(state.get('last_attempt') and state.get('last_attempt') != state.get('last_sent')),
+        'last_skip': state.get('last_skip'),
+        'next_run': next_run(state, cfg),
+        'balances': state.get('balances', {}),
+        'alerts': state.get('alerts', {}),
+        'ai_spent': ai_use.get('spent', 0.0),
+        'seen': len(state.get('seen', {})),
+        'rejected': len(state.get('rejected', {})),
+        'pending': pending,
+    }
+    return render_template('index.html', cfg=cfg, generation=generation, cfg_error=cfg_error, status=status,
+                           digest=digest, numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
+                           board_names=config.BOARD_NAMES, skill_text=config.skill_lines(cfg['skill_points']),
+                           efforts=config.EFFORTS, models=sorted(openrouter_models()), price=model_price(cfg['ai_model']),
+                           default_email=os.environ.get('EMAIL_TO', ''), csrf=session['csrf'])
+
+
+def form_to_config(form):
+    cfg = {}
+    for name in config.NUMBERS:
+        cfg[name] = form.get(name, '').strip()
+    for name in config.BOOLS:
+        cfg[name] = form.get(name) == 'on'
+    cfg['countries'] = form.getlist('countries')
+    cfg['boards'] = {code: form.getlist(f'boards_{code}') for code in config.COUNTRIES if f'boards_{code}' in form or code in cfg['countries']}
+    for name in config.TERM_LISTS:
+        cfg[name] = form.get(name, '').splitlines()
+    cfg['skill_points'] = form.get('skill_points', '')
+    for name in ('digest_title', 'email_to', 'ai_model', 'ai_reasoning_effort', 'candidate_profile'):
+        cfg[name] = form.get(name, '')
+    cfg['candidate_profile'] = cfg['candidate_profile'].replace('\r\n', '\n')
+    return cfg
+
+
+def write_config(cfg, generation):
+    try:
+        config.save(bucket(), cfg, generation)
+        return True
+    except config.ConfigError as exc:
+        flash(f'Not saved: {exc}.', 'error')
+    except PreconditionFailed:
+        flash('Not saved: settings changed somewhere else. Reload and try again.', 'error')
+    return False
+
+
+@app.post('/settings')
+@login_required
+def save_settings():
+    cfg = form_to_config(request.form)
+    models = openrouter_models()
+    if models and cfg['ai_model'].strip() not in models:
+        flash(f"Not saved: OpenRouter has no model '{cfg['ai_model']}' that supports structured output.", 'error')
+        return redirect('/#ai')
+    if write_config(cfg, int(request.form.get('generation', '0'))):
+        flash('Settings saved. They apply from the next run.', 'ok')
+    return redirect('/')
+
+
+@app.post('/pause')
+@login_required
+def toggle_pause():
+    cfg, generation, _ = config.load(bucket())
+    cfg['paused'] = not cfg['paused']
+    if write_config(cfg, generation):
+        flash('Paused. Scheduled runs are skipped until you resume.' if cfg['paused'] else 'Resumed.', 'ok')
+    return redirect('/')
+
+
+@app.post('/reset')
+@login_required
+def reset():
+    if write_config(dict(config.DEFAULTS), int(request.form.get('generation', '0'))):
+        flash('All settings reset to defaults.', 'ok')
+    return redirect('/')
+
+
+@app.post('/run')
+@login_required
+def run_now():
+    blob = bucket().blob('run_request.json')
+    try:
+        blob.upload_from_string(json.dumps({'at': dt.datetime.now(dt.timezone.utc).isoformat()}),
+                                content_type='application/json', if_generation_match=0)
+    except PreconditionFailed:
+        flash('A run is already requested.', 'error')
+        return redirect('/')
+    try:
+        creds, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+        url = f'https://run.googleapis.com/v2/projects/{PROJECT}/locations/{REGION}/jobs/{JOB}:run'
+        AuthorizedSession(creds).post(url, json={}, timeout=30).raise_for_status()
+    except Exception:
+        LOG.exception('Could not start job')
+        blob.delete()
+        flash('Could not start the run. Check the dashboard logs.', 'error')
+        return redirect('/')
+    flash('Run started. It takes about 5-10 minutes; the email and this page update when it finishes.', 'ok')
+    return redirect('/')
+
+
+if __name__ == '__main__':
+    app.run(port=int(os.environ.get('PORT', 8080)))

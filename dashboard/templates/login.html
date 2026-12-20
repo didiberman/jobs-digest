@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Job Digest</title>{% include '_style.html' %}</head>
+<body><div class="wrap" style="max-width:380px;padding-top:12vh">
+<div class="card">
+  <h1 style="margin-bottom:12px">Job Digest</h1>
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+  <form method="post" action="/login">
+    <label for="password">Password</label>
+    <input id="password" type="password" name="password" autocomplete="current-password" autofocus required>
+    <div style="margin-top:12px"><button class="primary" type="submit">Sign in</button></div>
+  </form>
+</div></div></body></html>
