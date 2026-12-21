@@ -21,7 +21,6 @@
   <textarea id="{{ name }}" name="{{ name }}" {% if height %}style="min-height:{{ height }}"{% endif %} data-lines>{{ cfg[name]|join('\n') }}</textarea>
   {% if hint %}<div class="hint">{{ hint }}</div>{% endif %}</div>
 {%- endmacro %}
-{% macro tier(score) -%}{{ 'strong' if score >= 8 else 'good' if score >= 6 else 'look' }}{%- endmacro %}
 {% set jobs = digest.jobs or [] %}
 {% set funnel = digest.funnel or {} %}
 {% set scanned = funnel.values()|sum %}
@@ -39,8 +38,8 @@
     <form method="post" action="/app/logout" class="inline hide-sm"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost" type="submit" {% if user %}title="Signed in as {{ user }}"{% endif %}>Sign out</button></form>
   </div>
   <nav class="tabs" role="tablist">
-    <button class="tab" role="tab" data-tab="overview" aria-selected="true">Overview</button>
-    <button class="tab" role="tab" data-tab="leads">Leads<span class="count">{{ jobs|length }}</span></button>
+    <button class="tab" role="tab" data-tab="leads" aria-selected="true">Inbox<span class="count" id="inbox-count">{{ entries|selectattr('folder','equalto','inbox')|list|length }}</span></button>
+    <button class="tab" role="tab" data-tab="overview">Runs</button>
     <button class="tab" role="tab" data-tab="settings">Settings</button>
   </nav>
 </div></div>
@@ -51,12 +50,17 @@
 {% endfor %}{% endwith %}
 {% if cfg_error %}<div class="toast error">{{ cfg_error }}</div>{% endif %}
 
-{# ================= OVERVIEW ================= #}
-<section id="tab-overview" role="tabpanel" class="stack">
+
+{% if 'exhausted' in status.alerts.values() or 'low' in status.alerts.values() %}
+  <div class="callout">Account balance alert. <a href="#overview">Check balances in Runs</a></div>
+{% endif %}
   {% if status.result == 'failed' %}<div class="callout err">Run failed ({{ status.error or 'interrupted' }}). {{ 'Delivery will retry without another search.' if status.retry else 'Check the worker logs. The last successful digest is shown below.' }}</div>{% endif %}
   {% if status.result == 'partial' %}<div class="callout">Partial results. Check the last run notes for details.</div>{% endif %}
   {% if status.last_skip %}<div class="callout">Last skipped {{ status.last_skip.at }}: {{ status.last_skip.reason }}</div>{% endif %}
 
+{% include '_inbox.html' %}
+
+<section id="tab-overview" role="tabpanel" class="stack" hidden>
   <div class="kpis">
     <div class="kpi"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div><div class="s">every {{ cfg.interval_days }} day{{ 's' if cfg.interval_days != 1 }}</div></div>
     <div class="kpi"><div class="k">Last run{% if status.result %} · {{ status.result }}{% endif %}</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
@@ -127,50 +131,6 @@
       {% endif %}
     {% else %}<p class="muted">No run yet. Press Run now, or wait for the next scheduled run.</p>{% endif %}
   </div>
-</section>
-
-{# ================= LEADS ================= #}
-<section id="tab-leads" role="tabpanel" hidden>
-  <div class="card">
-    <div class="toolbar">
-      <div class="seg" role="group" aria-label="Fit">
-        <button type="button" data-filter="all" aria-pressed="true">All {{ jobs|length }}</button>
-        {% for code,label in tiers.items() %}
-        <button type="button" data-filter="{{ code }}" aria-pressed="false">{{ label }} {{ jobs|selectattr('tier','equalto',code)|list|length }}</button>
-        {% endfor %}
-      </div>
-      <label class="search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-        <input type="search" id="lead-search" placeholder="Search title, company, skills…" aria-label="Search leads"></label>
-    </div>
-    <div id="leads">
-    {% for j in jobs %}
-      {% set fit = j.ai.fit_score if j.ai else none %}
-      <article class="lead" data-tier="{{ j.tier }}" data-text="{{ (j.title ~ ' ' ~ j.company ~ ' ' ~ j.location ~ ' ' ~ (j.ai.summary if j.ai else '') ~ ' ' ~ (j.reasons or [])|join(' '))|lower }}">
-        <div class="fit {{ j.tier }}">{{ fit if fit is not none else '–' }}<small>/10</small></div>
-        <div>
-          <div class="t"><a href="{{ j.url|safe_url }}" target="_blank" rel="noopener noreferrer">{{ j.title }}</a></div>
-          <div class="meta">{{ j.company }} · <span title="{{ j.location }}">{{ j.location|truncate(60, true, '…') }}</span> · {% for c in j.countries or [j.country] %}{{ c|flag }}{% endfor %}
-            · <span data-when="{{ j.date }}">{{ j.date }}</span>{% if j.salary %} · {{ j.salary }}{% endif %}{% if j.board %} · {{ j.board.split(':')[0] }}{% endif %}</div>
-          {% if j.ai %}<div class="sum">{{ j.ai.summary }}</div><div class="why">{{ j.ai.why }}</div>{% endif %}
-          <span class="chip">{{ tiers[j.tier] }}</span>
-          {% if j.ai and j.ai.evidence %}<details><summary>Evidence from the ad</summary>{% for field,quote in j.ai.evidence.items() %}<div class="hint">{{ field|title }} — “{{ quote }}”</div>{% endfor %}</details>{% endif %}
-          {% if j.flags %}<div>{% for f in j.flags %}<span class="chip {{ 'warn' if f.startswith(('Confirm', 'Not AI', 'Clearance', 'Needs')) }}">{{ f }}</span>{% endfor %}</div>{% endif %}
-        </div>
-      </article>
-    {% else %}
-      <div class="empty">No leads yet. They appear here after a run.</div>
-    {% endfor %}
-    </div>
-    <div class="empty" id="no-match" hidden>No leads match.</div>
-  </div>
-  {% if digest.dropped %}
-  <div class="card"><details><summary>Dropped by the AI ({{ digest.dropped|length }})</summary>
-    <div style="margin-top:10px">{% for d in digest.dropped|sort(attribute='fit', reverse=true) %}
-      <div class="drop"><span class="fit {{ tier(d.fit) }}" style="width:34px;height:34px;font-size:13px;border-radius:8px">{{ d.fit }}</span>
-        <div><a href="{{ d.url|safe_url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> <span class="muted">· {{ d.company }} · {{ d.country }}</span><div class="hint" style="margin:0">{{ d.reason }}</div>{% if d.evidence %}<details><summary>Evidence</summary>{% for field,quote in d.evidence.items() %}<div class="hint">{{ field|title }} — “{{ quote }}”</div>{% endfor %}</details>{% endif %}</div></div>
-    {% endfor %}</div>
-  </details></div>
-  {% endif %}
 </section>
 
 {# ================= SETTINGS ================= #}
@@ -323,7 +283,7 @@
     if (h === 'leads' || h === 'overview') show(h);
     else if (h === 'settings') show('settings');
     else if (h && document.getElementById(h) && $('#tab-settings').contains(document.getElementById(h))) show('settings', h);
-    else show('overview');
+    else show('leads');
   }
   tabs.forEach(function (t) { t.addEventListener('click', function () { history.replaceState(null, '', '#' + t.dataset.tab); show(t.dataset.tab); }); });
   window.addEventListener('hashchange', route);
@@ -341,24 +301,7 @@
     else el.textContent = rtf.format(days, 'day');
   });
 
-  /* ---- leads filter ---- */
-  var tier = 'all', leads = $$('#leads .lead'), search = $('#lead-search');
-  function filter() {
-    var q = (search.value || '').toLowerCase().trim(), shown = 0;
-    leads.forEach(function (l) {
-      var ok = (tier === 'all' || l.dataset.tier === tier) && (!q || l.dataset.text.indexOf(q) !== -1);
-      l.hidden = !ok; if (ok) shown++;
-    });
-    $('#no-match').hidden = shown > 0 || !leads.length;
-  }
-  $$('[data-filter]').forEach(function (b) {
-    b.addEventListener('click', function () {
-      tier = b.dataset.filter;
-      $$('[data-filter]').forEach(function (x) { x.setAttribute('aria-pressed', x === b); });
-      filter();
-    });
-  });
-  if (search) search.addEventListener('input', filter);
+  {% include '_inbox.js' %}
 
   /* ---- settings sub-nav highlight ---- */
   var links = $$('.subnav a');

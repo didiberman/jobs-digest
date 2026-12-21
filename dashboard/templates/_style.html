@@ -83,24 +83,6 @@ form.inline{display:inline}
 .bars .track>span{display:block;height:100%;background:var(--accent-2);border-radius:inherit;opacity:.8}
 .bars .num{font-variant-numeric:tabular-nums;color:var(--muted);text-align:right}
 
-/* Leads */
-.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
-.seg{display:inline-flex;flex-wrap:wrap;background:var(--line-2);border-radius:var(--r-sm);padding:3px}
-.seg button{border:0;box-shadow:none;background:none;color:var(--muted);padding:5px 11px}
-.seg button[aria-pressed=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
-.search{position:relative;flex:1;min-width:200px;max-width:360px}
-.search input[type=search]{padding-left:32px}
-.search svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--faint)}
-.lead{display:grid;grid-template-columns:52px 1fr;gap:14px;padding:16px 0;border-top:1px solid var(--line-2)}
-.lead:first-child{border-top:0;padding-top:4px}
-.fit{width:52px;height:52px;border-radius:12px;display:grid;place-items:center;font-weight:750;font-size:19px;background:var(--line-2);color:var(--muted);font-variant-numeric:tabular-nums}
-.fit small{display:block;font-size:10px;font-weight:600;margin-top:-6px;opacity:.75}
-.fit.strong{background:var(--ok-soft);color:var(--ok)}.fit.good{background:var(--good-soft);color:var(--good)}.fit.look{background:var(--warn-soft);color:var(--warn)}
-.lead .t{font-weight:650;font-size:15px}
-.lead .t a{color:var(--text)}.lead .t a:hover{color:var(--accent)}
-.lead .meta{color:var(--muted);font-size:13px;margin-top:2px}
-.lead .sum{margin-top:6px}
-.lead .why{color:var(--muted);font-size:13.5px;margin-top:2px}
 .empty{text-align:center;padding:40px 10px;color:var(--muted)}
 details>summary{cursor:pointer;font-weight:600;list-style:none;display:flex;align-items:center;gap:8px}
 details>summary::-webkit-details-marker{display:none}
@@ -179,4 +161,5 @@ textarea{min-height:104px;resize:vertical;font:13px/1.5 ui-monospace,SFMono-Regu
   .brow{grid-template-columns:1fr}
 }
 @media (max-width:560px){.wrap{padding-left:16px;padding-right:16px}.bar .hide-sm{display:none}}
+{% include '_review.css' %}
 </style>
