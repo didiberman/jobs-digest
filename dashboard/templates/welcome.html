@@ -1,6 +1,19 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><meta name="color-scheme" content="dark"><title>didi</title>
+{% if public_origin %}
+<meta property="og:type" content="website">
+<meta property="og:title" content="didi">
+<meta property="og:description" content="Private workspace · Sign in with Google">
+<meta property="og:url" content="{{ public_origin }}/">
+<meta property="og:image" content="{{ public_origin }}{{ preview }}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The didi logo framed by violet and cyan waves">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="{{ public_origin }}{{ preview }}">
+{% endif %}
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2307070b'/%3E%3Ccircle cx='16' cy='16' r='5' fill='%238ff3ff'/%3E%3C/svg%3E">
 <style>
 :root{--bg:#060609;--text:#ecebff;--muted:#7d7a99;--line:rgba(255,255,255,.09);--violet:#7c6cff;--cyan:#8ff3ff}

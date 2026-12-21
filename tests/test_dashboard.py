@@ -245,6 +245,26 @@ class CloudflareAccessTests(unittest.TestCase):
         self.assertIn('href="/app"', body)
         self.assertNotIn('Job Digest', body)                    # says nothing about what is behind it
 
+    def test_share_preview_is_public_but_other_static_paths_stay_guarded(self):
+        page = self.c.get('/?share=1', base_url='https://origin.run.app',
+                          headers={'X-Forwarded-Host': 'jobs.example.org'})
+        body = page.get_data(as_text=True)
+        self.assertIn('property="og:url" content="https://jobs.example.org/"', body)
+        self.assertIn(f'property="og:image" content="https://jobs.example.org{self.d.PREVIEW}"', body)
+        self.assertNotIn('origin.run.app', body)
+        self.assertEqual(page.headers['Cache-Control'], 'no-store')
+        with self.c.get(self.d.PREVIEW) as image:
+            self.assertEqual(image.status_code, 200)
+            self.assertEqual(image.mimetype, 'image/png')
+            self.assertTrue(image.cache_control.public)
+            data = image.get_data()
+            self.assertTrue(data.startswith(b'\x89PNG\r\n\x1a\n'))
+            for name, pos in [('width', 16), ('height', 20)]:
+                dimension = int.from_bytes(data[pos:pos + 4], 'big')
+                self.assertIn(f'property="og:image:{name}" content="{dimension}"', body)
+        self.assertEqual(self.c.get('/static/private.png').status_code, 403)
+        self.assertEqual(self.c.get('/app').status_code, 403)
+
     def test_dashboard_opens_with_google_login_only(self):
         cfg = config.validate({})
         with patch.object(self.d.config, 'load', return_value=(cfg, 1, None)), patch.object(self.d, 'read_json', return_value={}), \

@@ -35,7 +35,8 @@ PROJECT = os.environ.get('GCP_PROJECT', '')
 REGION = os.environ.get('GCP_REGION', 'europe-west3')
 JOB = os.environ.get('JOB_NAME', 'jobs-digest')
 APP = '/app'  # the dashboard; '/' is a public entry page when Cloudflare Access guards APP
-PUBLIC = {'/', '/healthz'}
+PREVIEW = '/static/didi-v1.png'
+PUBLIC = {'/', '/healthz', PREVIEW}
 ACCESS_TEAM = os.environ.get('ACCESS_TEAM_DOMAIN', '').strip().removeprefix('https://').strip('/')
 ACCESS_AUD = os.environ.get('ACCESS_AUD', '').strip()
 ACCESS_EMAILS = {e.lower() for e in re.split(r'[\s,;]+', os.environ.get('ACCESS_EMAILS', '')) if e}
@@ -181,7 +182,8 @@ def headers(resp):
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     # same-origin (not no-referrer) so browsers send the real Origin on our own form posts.
     resp.headers['Referrer-Policy'] = 'same-origin'
-    resp.headers['Cache-Control'] = 'no-store'
+    resp.headers['Cache-Control'] = ('public, max-age=86400' if request.path == PREVIEW and resp.status_code in (200, 304)
+                                     else 'no-store')
     resp.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'"
     return resp
 
@@ -196,7 +198,11 @@ def welcome():
     """Public entry page. With Google login on, its button leads to APP, which Cloudflare Access guards."""
     if not access_on():
         return redirect(APP)
-    return render_template('welcome.html', app_url=APP)
+    # The Worker overwrites X-Forwarded-Host with the public hostname before proxying to Cloud Run.
+    host = request.headers.get('X-Forwarded-Host', '')
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', host):
+        host = request.host
+    return render_template('welcome.html', app_url=APP, public_origin=f'https://{host}', preview=PREVIEW)
 
 
 @app.route(APP + '/login', methods=['GET', 'POST'])
