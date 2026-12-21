@@ -27,7 +27,7 @@ jobs:
       worker: ${{ steps.diff.outputs.worker }}
       dashboard: ${{ steps.diff.outputs.dashboard }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - id: diff
@@ -60,7 +60,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.changes.outputs.worker == 'true' || needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
           python3 -m pip install -q -r worker/requirements.txt -r dashboard/requirements.txt
           python3 -m unittest discover -v -s tests -t .
@@ -92,7 +92,7 @@ jobs:
       DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
       IMAGE: ${{ vars.GCP_REGION || 'europe-west3' }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/jobs-digest/worker:${{ github.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
@@ -148,7 +148,7 @@ jobs:
       EMAIL_TO: ${{ secrets.EMAIL_TO }}
       IMAGE: ${{ vars.GCP_REGION || 'europe-west3' }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/jobs-digest/dashboard:${{ github.sha }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
