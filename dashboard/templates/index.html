@@ -31,10 +31,10 @@
   <div class="bar">
     <div class="brand"><span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span>Job Digest</div>
     {% if cfg.paused %}<span class="pill off"><span class="dot"></span>Paused</span>{% else %}<span class="pill on"><span class="dot"></span>Active</span>{% endif %}
-    {% if status.pending %}<span class="pill"><span class="dot"></span>Run requested</span>{% endif %}
+    {% if status.pending %}<span class="pill"><span class="dot"></span>{{ 'Running' if status.result == 'running' else 'Run requested' }}</span>{% endif %}
     <span class="spacer"></span>
-    <form method="post" action="/app/run" class="inline" onsubmit="return confirm('Start a search now? It uses Apify and AI credit.')"><input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="primary" type="submit" {% if status.pending %}disabled{% endif %}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>Run now</button></form>
+    <form method="post" action="/app/run" class="inline" onsubmit="return confirm('{{ 'Finish the previous delivery?' if status.retry else 'Start a search now? It uses Apify and AI credit.' }}')"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="primary" type="submit" {% if status.pending %}disabled{% endif %}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>{{ 'Retry delivery' if status.retry else 'Run now' }}</button></form>
     <form method="post" action="/app/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Resume' if cfg.paused else 'Pause' }}</button></form>
     <form method="post" action="/app/logout" class="inline hide-sm"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost" type="submit" {% if user %}title="Signed in as {{ user }}"{% endif %}>Sign out</button></form>
   </div>
@@ -53,12 +53,13 @@
 
 {# ================= OVERVIEW ================= #}
 <section id="tab-overview" role="tabpanel" class="stack">
-  {% if status.failed %}<div class="callout err">The last run started but didn't send an email. It may still be running, or it failed: check the Cloud Run job logs.</div>{% endif %}
+  {% if status.result == 'failed' %}<div class="callout err">Run failed ({{ status.error or 'interrupted' }}). {{ 'Delivery will retry without another search.' if status.retry else 'Check the worker logs. The last successful digest is shown below.' }}</div>{% endif %}
+  {% if status.result == 'partial' %}<div class="callout">Partial results. Check the last run notes for details.</div>{% endif %}
   {% if status.last_skip %}<div class="callout">Last skipped {{ status.last_skip.at }}: {{ status.last_skip.reason }}</div>{% endif %}
 
   <div class="kpis">
     <div class="kpi"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div><div class="s">every {{ cfg.interval_days }} day{{ 's' if cfg.interval_days != 1 }}</div></div>
-    <div class="kpi"><div class="k">Last run</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
+    <div class="kpi"><div class="k">Last run{% if status.result %} · {{ status.result }}{% endif %}</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
     <div class="kpi"><div class="k">Jobs emailed</div><div class="v">{{ status.seen }}</div><div class="s">remembered for 90 days</div></div>
     <div class="kpi"><div class="k">Dropped by AI</div><div class="v">{{ status.rejected }}</div><div class="s">not re-checked for 30 days</div></div>
     {% set orb = status.balances.get('openrouter') or {} %}
@@ -92,7 +93,7 @@
           {% if b.key_month is defined %}<div class="muted" style="margin-top:6px">This key: ${{ '%.2f'|format(b.key_today) }} today · ${{ '%.2f'|format(b.key_month) }} this month</div>{% endif %}
           <div class="hint">Shared with your other projects. Alert below ${{ '%.2f'|format(threshold) }}.</div>
         {% endif %}
-        <div class="hint">{% if b.live %}Live{% else %}From the last run{% endif %}{% if status.balances.at %} · <span data-when="{{ status.balances.at }}">{{ status.balances.at[:16]|replace('T', ' ') }}</span>{% endif %}</div>
+        <div class="hint">Worker snapshot{% if status.balances.at %} · <span data-when="{{ status.balances.at }}">{{ status.balances.at[:16]|replace('T', ' ') }}</span>{% endif %}</div>
       {% else %}<div class="muted">Shown after the next run.</div>{% endif %}
     </div>
     {% endfor %}
@@ -131,14 +132,12 @@
 {# ================= LEADS ================= #}
 <section id="tab-leads" role="tabpanel" hidden>
   <div class="card">
-    {% set strong = jobs|selectattr('ai')|selectattr('ai.fit_score', 'ge', 8)|list|length %}
-    {% set good = jobs|selectattr('ai')|selectattr('ai.fit_score', 'ge', 6)|list|length - strong %}
     <div class="toolbar">
       <div class="seg" role="group" aria-label="Fit">
         <button type="button" data-filter="all" aria-pressed="true">All {{ jobs|length }}</button>
-        <button type="button" data-filter="strong" aria-pressed="false">Strong {{ strong }}</button>
-        <button type="button" data-filter="good" aria-pressed="false">Good {{ good }}</button>
-        <button type="button" data-filter="look" aria-pressed="false">Worth a look {{ jobs|length - strong - good }}</button>
+        {% for code,label in tiers.items() %}
+        <button type="button" data-filter="{{ code }}" aria-pressed="false">{{ label }} {{ jobs|selectattr('tier','equalto',code)|list|length }}</button>
+        {% endfor %}
       </div>
       <label class="search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
         <input type="search" id="lead-search" placeholder="Search title, company, skills…" aria-label="Search leads"></label>
@@ -146,13 +145,15 @@
     <div id="leads">
     {% for j in jobs %}
       {% set fit = j.ai.fit_score if j.ai else none %}
-      <article class="lead" data-tier="{{ tier(fit) if fit is not none else 'look' }}" data-text="{{ (j.title ~ ' ' ~ j.company ~ ' ' ~ j.location ~ ' ' ~ (j.ai.summary if j.ai else '') ~ ' ' ~ (j.reasons or [])|join(' '))|lower }}">
-        <div class="fit {{ tier(fit) if fit is not none }}">{{ fit if fit is not none else '–' }}<small>/10</small></div>
+      <article class="lead" data-tier="{{ j.tier }}" data-text="{{ (j.title ~ ' ' ~ j.company ~ ' ' ~ j.location ~ ' ' ~ (j.ai.summary if j.ai else '') ~ ' ' ~ (j.reasons or [])|join(' '))|lower }}">
+        <div class="fit {{ j.tier }}">{{ fit if fit is not none else '–' }}<small>/10</small></div>
         <div>
-          <div class="t"><a href="{{ j.url }}" target="_blank" rel="noopener noreferrer">{{ j.title }}</a></div>
+          <div class="t"><a href="{{ j.url|safe_url }}" target="_blank" rel="noopener noreferrer">{{ j.title }}</a></div>
           <div class="meta">{{ j.company }} · <span title="{{ j.location }}">{{ j.location|truncate(60, true, '…') }}</span> · {% for c in j.countries or [j.country] %}{{ c|flag }}{% endfor %}
             · <span data-when="{{ j.date }}">{{ j.date }}</span>{% if j.salary %} · {{ j.salary }}{% endif %}{% if j.board %} · {{ j.board.split(':')[0] }}{% endif %}</div>
           {% if j.ai %}<div class="sum">{{ j.ai.summary }}</div><div class="why">{{ j.ai.why }}</div>{% endif %}
+          <span class="chip">{{ tiers[j.tier] }}</span>
+          {% if j.ai and j.ai.evidence %}<details><summary>Evidence from the ad</summary>{% for field,quote in j.ai.evidence.items() %}<div class="hint">{{ field|title }} — “{{ quote }}”</div>{% endfor %}</details>{% endif %}
           {% if j.flags %}<div>{% for f in j.flags %}<span class="chip {{ 'warn' if f.startswith(('Confirm', 'Not AI', 'Clearance', 'Needs')) }}">{{ f }}</span>{% endfor %}</div>{% endif %}
         </div>
       </article>
@@ -166,7 +167,7 @@
   <div class="card"><details><summary>Dropped by the AI ({{ digest.dropped|length }})</summary>
     <div style="margin-top:10px">{% for d in digest.dropped|sort(attribute='fit', reverse=true) %}
       <div class="drop"><span class="fit {{ tier(d.fit) }}" style="width:34px;height:34px;font-size:13px;border-radius:8px">{{ d.fit }}</span>
-        <div><a href="{{ d.url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> <span class="muted">· {{ d.company }} · {{ d.country }}</span><div class="hint" style="margin:0">{{ d.reason }}</div></div></div>
+        <div><a href="{{ d.url|safe_url }}" target="_blank" rel="noopener noreferrer">{{ d.title }}</a> <span class="muted">· {{ d.company }} · {{ d.country }}</span><div class="hint" style="margin:0">{{ d.reason }}</div>{% if d.evidence %}<details><summary>Evidence</summary>{% for field,quote in d.evidence.items() %}<div class="hint">{{ field|title }} — “{{ quote }}”</div>{% endfor %}</details>{% endif %}</div></div>
     {% endfor %}</div>
   </details></div>
   {% endif %}
@@ -253,9 +254,10 @@
     <div class="card section" id="filters">
       <div class="card-head"><h2>Hard filters</h2></div>
       {{ switch('require_english_ad', 'Ad must be written in English') }}
-      {{ switch('require_fully_remote', 'Must be fully remote', 'Drops hybrid, set office days and 30%+ travel.') }}
+      {{ switch('require_fully_remote', 'Limit office attendance', 'Exclude on-site work and frequent travel. Applies to every country.') }}
+      {{ num('max_office_days_month', 'Maximum office days per month', 'Use 0 for fully remote. Remote-only board searches may omit hybrid listings.') }}
       {{ switch('exclude_language_required', "Drop if it needs a language I don't speak", 'Uses the languages in your profile. "German is a plus" stays in.') }}
-      {{ switch('exclude_clearance', 'Drop if security clearance is required', 'Basic checks like BPSS are not treated as clearance.') }}
+      {{ switch('exclude_clearance', 'Drop if clearance is required or must be obtainable', 'Basic checks like BPSS are not treated as clearance.') }}
       {{ switch('exclude_contract', 'Drop contract and freelance roles', 'Off: kept and labelled "Contract role".') }}
     </div>
 

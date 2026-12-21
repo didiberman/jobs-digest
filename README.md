@@ -1,6 +1,6 @@
 # 🛰️ Jobs Digest
 
-**A job search that runs while you sleep.** Every few days it searches LinkedIn, Indeed and local job boards in the countries you pick, has an AI read every ad against *your* profile, and emails you a short ranked list of the ones worth applying to.
+**A job search that runs while you sleep.** Every few days it searches LinkedIn, Indeed and local job boards in the countries you pick, has an AI review shortlisted ads against *your* profile, and emails you a short ranked list of the ones worth applying to.
 
 It works for any kind of job: platform engineering, product design, data science, nursing, anything the boards list. You set the search from a small password-protected dashboard: no code, no redeploys.
 
@@ -8,7 +8,7 @@ It works for any kind of job: platform engineering, product design, data science
 
 - **Any of 35 countries:** LinkedIn and Indeed everywhere, plus Reed (UK), Dice (US), SEEK (AU/NZ), StepStone, XING, Welcome to the Jungle, six remote-only boards, and [Arbeitnow](https://www.arbeitnow.com)'s free feed of employer career pages across Europe.
 - **AI that reads the ads for you:** it checks whether a job is really remote, whether you can do it from your country, whether it needs a language you don't speak or a security clearance, and how well it fits you (0–10). Then it explains why in one line.
-- **Never the same job twice:** it remembers what you've seen, across boards and countries.
+- **Fewer repeats.** it remembers what you've seen, across boards and countries.
 - **Cheap to run:** about $0.40 per run at default settings (almost all of it scraping; the AI review is about 3 cents), with email alerts before an account runs dry.
 - **Deploys itself:** push to `main` and GitHub Actions rebuilds only the part you changed, with no cloud keys stored in GitHub.
 
@@ -33,27 +33,28 @@ flowchart LR
 A run goes through four steps, each narrowing the ads down further:
 
 1. **Scrape.** For each country and keyword, the worker starts an [Apify job-board scraper](https://apify.com/centorprat/multi-job-board-scraper) run, in parallel. Boards can be asked for remote jobs only, and titles you never want ("junior", "intern") are skipped before you pay for them. The remote boards return the same worldwide ads whatever the country, so they are searched once per run, not once per country. Alongside, the worker reads the last week of [Arbeitnow](https://www.arbeitnow.com)'s free feed (about 4,000 ads, under a minute, no Apify cost); it has no search, so the keyword pass does the picking. If a run or the feed is cut short, whatever it collected is still used.
-2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. Ads the job board marks hybrid or on-site, ads that ask for set office days or heavy travel (30%+), ads limited to countries or regions you aren't searching, and anything older than your window are dropped too. Language and clearance rules only drop hard requirements: "German is a plus" stays in, and a basic BPSS check isn't treated as a clearance. The dashboard shows how many ads each rule dropped, so you can see when a rule is too strict.
-3. **AI review.** Every ad that's left is read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `mistralai/mistral-5-flash`, see [Choosing a model](#choosing-a-model)). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
-4. **Email.** The survivors are grouped into *Strong*, *Good* and *Worth a look*, each with a one-line summary, small fact chips (✓ Fully remote, Permanent, Senior, £90k) and at most two things to check.
+2. **Keyword pass (free).** Your own rules drop obvious misses: the title must contain one of your terms, the ad must mention one of your must-have skills, and skill matches earn points. On-site ads, roles above your monthly office limit and ads that require heavy travel (30%+), ads limited to countries or regions you aren't searching, and anything older than your window are dropped too. Language and clearance rules only drop hard requirements: "German is a plus" stays in, and a basic BPSS check isn't treated as a clearance. The dashboard shows how many ads each rule dropped, so you can see when a rule is too strict.
+3. **AI review.** Ads up to the configured review limit are read by an LLM through [OpenRouter](https://openrouter.ai) (any model with structured output; default `mistralai/mistral-5-flash`, see [Choosing a model](#choosing-a-model)). It answers a fixed set of questions: Is the ad in English? Truly fully remote? Workable from your country? Needs a language you don't speak? Clearance? Permanent or contract? How senior? Pay? **Fit with your profile, 0–10?** Plain code, not the model, then applies your rules to those answers. Anything the AI wasn't sure about is kept and flagged for you to check.
+4. **Email.** Confirmed matches come first. *Excellent matches* score at least 8, followed by *Good matches*. *Needs verification* separates uncertain eligibility from technical fit. *Unreviewed* groups keyword-only leads. Supporting excerpts are checked against the supplied ad before display.
 
-**It remembers.** Jobs you were emailed aren't sent again for 90 days, and jobs the AI rejected aren't paid for again for 30 days. A job counts as the same when company and title match, whichever board or country it came from ("Acme GmbH" and "Acme" count as one company).
+**It remembers.** Jobs you were emailed aren't sent again for 90 days, and jobs the AI rejected aren't paid for again for 30 days. Matching uses employer requisition IDs, canonical URLs and similar descriptions for matching company/title pairs. Old company/title fingerprints remain valid until expiry. Changing the profile, model or matching rules invalidates earlier AI rejections.
 
 **When something fails, it falls back:**
-- **A board fails:** the other searches carry on, and the email says what failed.
+- **A board fails.** the other searches carry on, and the email says what failed. The free feed keeps running when paid credit is exhausted. If every search fails, the worker records a failure and keeps the previous digest.
+- **Mail fails.** The worker saves a pending delivery before sending. The next daily trigger or manual retry resumes it without another scrape. If Gmail accepted the email but the worker died before recording success, it may arrive twice. A 65-minute generation-checked lease covers the one-hour worker deadline.
 - **The AI is unavailable:** ads are ranked by the keyword rules and marked *Not AI-checked*.
 - **An ad tries to instruct the AI:** the AI is told ads are untrusted data, and its answers are forced into a fixed format.
 
 ## The dashboard
 
-The dashboard has three tabs. **Overview** shows the next run, both account balances read live (OpenRouter also shows what your key spent today and this month, including other projects that share it), and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Leads** lists the last digest, filterable by fit and searchable, plus what the AI dropped and why. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
+The dashboard has three tabs. **Overview** shows the next run, both account balances from worker snapshots refreshed on daily triggers and searches while active (OpenRouter also shows what your key spent today and this month, including other projects that share it), and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Leads** lists the last digest, filterable by fit and searchable, plus what the AI dropped and why. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
 
 | Group | Settings |
 | --- | --- |
 | 🗓️ Schedule and email | every *N* days · posted within *N* days · jobs per email · email title · recipient |
 | 🔍 Search | keywords · countries · boards per country · ads per board · parallel runs · remote-only · salary-only · titles to skip |
 | 🧮 Keyword pass | title terms · must-mention terms · skill points (`terraform, opentofu = 4`) · points needed |
-| 🚫 Hard filters | English ad · fully remote · no language you don't speak · no clearance · no contract roles |
+| 🚫 Hard filters | English ad · maximum office days per month across all countries (0–3) · no language you don't speak · no required or obtainable clearance · no contract roles |
 | 🤖 AI | on/off · model (price shown) · reasoning effort · minimum fit · ads reviewed per run |
 | 🔔 Alerts | email when Apify or OpenRouter balance drops below $X |
 | 👤 Profile | who you are and what you need; the AI matches every ad against it |
@@ -102,7 +103,7 @@ This section is a runbook for a person or an AI agent. It takes about 15 minutes
 | **Gmail** | sends the digest (via an app password) | free |
 | **Cloudflare** *(optional)* | puts the dashboard on your own domain | free plan |
 
-Tools on the machine running setup: `git`, [`gh`](https://cli.github.com) (logged in), [`gcloud`](https://cloud.google.com/sdk/docs/install) (logged in as a project owner), `python3`, `curl`, `jq`.
+Use Terraform 1.13.4. Other tools on the machine running setup include `git`, [`gh`](https://cli.github.com) (logged in), [`gcloud`](https://cloud.google.com/sdk/docs/install) (logged in as a project owner), `python3`, `curl`, `jq`.
 
 ### 1. Questions to ask the user
 
@@ -152,11 +153,7 @@ export GMAIL_APP_PASSWORD_FILE=/secure/gmail DASHBOARD_PASSWORD_FILE=/secure/das
 ./scripts/setup-gcp.sh
 ```
 
-[`scripts/setup-gcp.sh`](scripts/setup-gcp.sh) is safe to re-run. It:
-- enables the APIs, and creates the Artifact Registry repository, two buckets and five service accounts with the permissions each one needs;
-- stores the credentials in Secret Manager (the dashboard password only as a salted scrypt hash);
-- creates a Workload Identity Federation provider that trusts **only this repo's `main` branch** (by numeric repo ID);
-- sets the GitHub repository secrets and variables the workflow reads.
+The script enables APIs and updates secret values and GitHub settings. Follow the [Terraform runbook](infra/README.md) to create or adopt the foundation, including IAM, the scheduler and GitHub OIDC. Keep the Terraform state bucket separate from both app buckets.
 
 ### 4. Deploy
 
@@ -180,7 +177,7 @@ gh workflow run deploy.yml --repo "$GITHUB_REPO" -f target=worker   # so email l
 
 ### 5b. Optional: Google login in front of the dashboard
 
-Adds [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) so only the Google accounts in `ACCESS_EMAILS` reach the dashboard, from any network (no IP allowlist). The password stays as a second lock. Free for up to 50 users.
+Adds [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/applications/) so only the Google accounts in `ACCESS_EMAILS` reach the dashboard, from any network (no IP allowlist). Google login replaces password login. Free for up to 50 users.
 
 The user does three things in the browser first; the top of [`scripts/setup-cloudflare-access.sh`](scripts/setup-cloudflare-access.sh) lists them: turn on Zero Trust and pick a team name, add two Access permissions to the Cloudflare token, and create a Google OAuth client with the redirect URL `https://<team>.cloudflareaccess.com/cdn-cgi/access/callback`. Then:
 
@@ -199,10 +196,10 @@ Visitors then see a dark entry page at `/` with one **Continue with Google** but
 3. **Things to check:**
    - The email arrived (check spam the first time).
    - *Dropped by AI* on the dashboard shows sensible reasons.
-   - The balances show on the dashboard.
+   - The worker snapshot shows on the dashboard.
 
 **If something goes wrong:**
-- **The deploy fails with a permissions error:** run `./scripts/setup-gcp.sh` again; IAM changes can take a minute to apply.
+- **The deploy fails with a permissions error:** check the Terraform plan and the release roles. IAM changes can take a minute to apply.
 - **No email:** check the job logs with `gcloud logging read 'resource.type="cloud_run_job"' --project=$PROJECT_ID --limit=50`.
 - **The AI says "not workable from country" too often:** spell out where you can work in the profile.
 
@@ -219,11 +216,11 @@ flowchart LR
     C -->|dashboard/| T
     C -->|shared/ · build · workflow| T
     C -->|docs, tests, scripts, cloudflare/| X[nothing deployed]
-    T --> BW[build + deploy worker<br/>job + daily schedule]
+    T --> BW[build + deploy worker<br/>job]
     T --> BD[build + deploy dashboard]
 ```
 
-Each part gets its own image, built by Cloud Build from the exact commit and deployed by digest. If `main` has moved on by the time a deploy job runs, that job skips itself. GitHub signs in to Google Cloud with OIDC, so there are no keys to leak. Account-specific values live in repository secrets and are masked in public Actions logs.
+Each part gets its own image, built by Cloud Build from the exact commit and deployed by digest. If `main` has moved on by the time a deploy job runs, that job skips itself. Pull requests use a read-only verification workflow. Only release jobs can request an OIDC token. GitHub signs in to Google Cloud with OIDC, so there are no keys to leak. Account-specific values live in repository secrets and are masked in public Actions logs.
 
 ## What's where
 
@@ -234,6 +231,7 @@ worker/            the search: scrape → keyword pass → AI review → email  
   digest_email.py    the HTML and plain-text email
 dashboard/         the settings site                                       (Cloud Run service)
 shared/config.py   every setting: defaults, limits, supported countries and boards
+infra/             Terraform foundation, access policies and schedule
 scripts/           one-time setup for Google Cloud + GitHub, and Cloudflare
 cloudflare/        Worker that serves the dashboard on your domain
 tests/             unit tests (run in CI before every deploy)

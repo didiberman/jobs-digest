@@ -30,13 +30,16 @@ Candidate:
 
 fit_score (0-10): how well the day-to-day work matches the candidate's skills and level.
 9-10 = core match at the right level. 5-6 = adjacent work. 0-3 = a different job.
+Use the ad, not the profile, to extract attendance. A schedule of working days is not office attendance.
+For each evidence field, copy a short exact quotation from the ad (at most 160 characters), or an empty
+string if absent. Do not quote the search target as evidence. Eligibility to obtain SC counts as obtainable.
 Do not lower fit_score for remote/language/clearance issues; those have their own fields.
 Keep every text field short, concrete and in plain words. No filler like "the role"."""
 
 
 ENUMS = {
     'ad_language': ['english', 'other'],
-    'fully_remote': ['yes', 'no', 'unclear'],
+    'fully_remote': ['yes', 'limited', 'no', 'unclear'],
     'country_ok': ['yes', 'no', 'unclear'],
     'other_language': ['required', 'preferred', 'not_mentioned'],
     'clearance': ['required', 'obtainable', 'not_mentioned'],
@@ -45,10 +48,9 @@ ENUMS = {
 }
 ENUM_HELP = {
     'ad_language': 'Language the ad itself is written in',
-    'fully_remote': 'Can the job be done fully remotely? "yes" allows only occasional offsites (a few times a year). '
-                    '"no" only when the ad requires hybrid work, regular office days or regular travel '
-                    '(e.g. 20%+ of the time or monthly client visits). "unclear" if the ad does not say, or offers remote '
-                    'as one option ("hybrid and remote model", "remote possible") without saying fully remote is allowed.',
+    'fully_remote': 'yes for fully remote with at most occasional annual offsites. limited for a stated monthly '
+                    'office requirement of 1-3 days. no for weekly attendance, more than 3 days/month, '
+                    'regular client visits, on-site or substantial travel. unclear if frequency is unspecified.',
     'country_ok': 'Can the job be done while living in one of the target countries?',
     'other_language': 'Is fluency needed in a language the candidate does not speak fluently, per the profile?',
     'clearance': 'Government security clearance (e.g. SC, DV, TS/SCI, Sicherheitsüberprüfung). Basic pre-employment '
@@ -56,11 +58,16 @@ ENUM_HELP = {
     'employment': 'Permanent employment or contract/freelance',
     'seniority': 'Level the ad asks for',
 }
+EVIDENCE = ('remote', 'country', 'salary', 'language', 'clearance')
 SCHEMA = {
     'type': 'object',
     'additionalProperties': False,
     'properties': {
         **{k: {'type': 'string', 'enum': v, 'description': ENUM_HELP[k]} for k, v in ENUMS.items()},
+        'office_days_month': {'type': 'integer', 'minimum': -1, 'maximum': 31,
+                              'description': 'Maximum required office days per month. Weekly means at least 4. Unknown is -1.'},
+        **{f'{k}_evidence': {'type': 'string', 'description': f'Exact excerpt supporting {k} or empty'}
+           for k in EVIDENCE},
         'office_travel': {'type': 'string', 'description': 'Office/travel expectation in a few words, or "none stated"'},
         'salary': {'type': 'string', 'description': 'Salary or day rate as stated, or "not stated"'},
         'fit_score': {'type': 'integer', 'minimum': 0, 'maximum': 10},
@@ -131,7 +138,17 @@ class Reviewer:
         response.raise_for_status()
         data = response.json()
         self._charge(data.get('usage') or {})
-        return parse(data['choices'][0]['message'].get('content') or '')
+        verdict = parse(data['choices'][0]['message'].get('content') or '')
+        # Only display excerpts we can find in the supplied advertisement.
+        source = ' '.join(ad.split('\n', 1)[1].split())
+        verdict['evidence'] = {k: quote for k, quote in verdict['evidence'].items() if quote in source}
+        if 'salary' not in verdict['evidence']:
+            verdict['salary'] = 'not stated'
+        if verdict['fully_remote'] in ('yes', 'limited') and 'remote' not in verdict['evidence']:
+            verdict['fully_remote'] = 'unclear'
+        if verdict['country_ok'] == 'yes' and 'country' not in verdict['evidence']:
+            verdict['country_ok'] = 'unclear'
+        return verdict
 
     def _post(self, body):
         return requests.post(URL, json=body, timeout=self.timeout, headers={
@@ -166,6 +183,12 @@ def parse(content):
         out['fit_score'] = max(0, min(10, int(raw.get('fit_score'))))
     except (TypeError, ValueError):
         raise ValueError('missing fit_score')
+    days = raw.get('office_days_month', -1)
+    out['office_days_month'] = days if type(days) is int and 0 <= days <= 31 else -1
+    if out['fully_remote'] == 'limited' and out['office_days_month'] < 1:
+        out['fully_remote'] = 'unclear'
+    out['evidence'] = {k: ' '.join(str(raw[k + '_evidence']).split())[:160] for k in EVIDENCE
+                       if str(raw.get(k + '_evidence') or '').strip()}
     for key in ('office_travel', 'salary', 'summary', 'why'):
         out[key] = str(raw.get(key) or '').strip()[:300]
     concerns = raw.get('concerns') if isinstance(raw.get('concerns'), list) else []
@@ -177,13 +200,14 @@ def decide(verdict, cfg):
     """Return a drop reason, or None to keep. 'unclear' answers are kept and flagged."""
     if cfg['require_english_ad'] and verdict['ad_language'] != 'english':
         return 'ad not in English'
-    if cfg['require_fully_remote'] and verdict['fully_remote'] == 'no':
-        return 'not fully remote'
+    if cfg['require_fully_remote'] and (verdict['fully_remote'] == 'no'
+            or verdict.get('office_days_month', -1) > cfg['max_office_days_month']):
+        return 'outside office attendance limit'
     if verdict['country_ok'] == 'no':
         return 'not workable from target country'
     if cfg['exclude_language_required'] and verdict['other_language'] == 'required':
         return 'needs a language you do not speak'
-    if cfg['exclude_clearance'] and verdict['clearance'] == 'required':
+    if cfg['exclude_clearance'] and verdict['clearance'] in ('required', 'obtainable'):
         return 'security clearance required'
     if cfg['exclude_contract'] and verdict['employment'] == 'contract':
         return 'contract role'
@@ -200,6 +224,8 @@ def flags(verdict):
     concerns = [c for c in verdict['concerns']
                 if not any(verdict[k] == 'unclear' and re.search(p, c.lower()) for k, p in RESTATES.items())]
     out = []
+    if verdict['fully_remote'] == 'limited':
+        out.append(f"Office up to {verdict['office_days_month']} days/month")
     if verdict['fully_remote'] == 'unclear':
         out.append('Confirm fully remote')
     if verdict['country_ok'] == 'unclear':

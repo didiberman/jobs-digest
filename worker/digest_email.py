@@ -16,8 +16,8 @@ def flag(code):
 
 SHORT_NAMES = {'GB': 'UK', 'US': 'US', 'AE': 'UAE'}
 SENIORITY = {'junior': 'Junior', 'mid': 'Mid-level', 'senior': 'Senior', 'staff_plus': 'Staff+'}
-TIERS = [('Strong matches', 8, '#166534', '#dcfce7'), ('Good matches', 6, '#854d0e', '#fef3c7'),
-         ('Worth a look', -1, '#374151', '#f3f4f6')]
+TIERS = [(title, colour, background) for title, (colour, background) in zip(config.TIERS.values(),
+         [('#166534', '#dcfce7'), ('#1e40af', '#dbeafe'), ('#854d0e', '#fef3c7'), ('#374151', '#f3f4f6')])]
 GOOD, WARN, PLAIN = ('#166534', '#ecfdf5'), ('#92400e', '#fffbeb'), ('#374151', '#f3f4f6')
 
 
@@ -26,11 +26,7 @@ def fit(job):
 
 
 def tier_of(job):
-    f = fit(job)
-    for i, (_, floor, _, _) in enumerate(TIERS):
-        if f is not None and f >= floor or floor < 0:
-            return i
-    return len(TIERS) - 1
+    return list(config.TIERS).index(config.tier(job))
 
 
 def posted(date, today):
@@ -52,7 +48,12 @@ def chips(job):
     """Short facts as (text, (colour, background)). Only what helps decide whether to click."""
     v, out = job.get('ai'), []
     if v:
-        out.append(('✓ Fully remote', GOOD) if v['fully_remote'] == 'yes' else ('? Remote unclear', WARN))
+        if v['fully_remote'] == 'limited':
+            out.append((f"Up to {v['office_days_month']} office days/month", GOOD))
+        elif v['fully_remote'] == 'no':
+            out.append(('Office attendance required', WARN))
+        else:
+            out.append(('✓ Fully remote', GOOD) if v['fully_remote'] == 'yes' else ('? Remote unclear', WARN))
         if v['country_ok'] == 'unclear':
             out.append(('? Country not confirmed', WARN))
         if v['employment'] == 'contract':
@@ -84,7 +85,7 @@ def checks(job):
 
 
 def safe_url(url):
-    return url if isinstance(url, str) and url.startswith(('https://', 'http://')) else ''
+    return config.safe_url(url)
 
 
 def subject(jobs, today, title):
@@ -92,13 +93,13 @@ def subject(jobs, today, title):
     when = today.strftime('%-d %b')
     if not jobs:
         return f'{title}: nothing new ({when})'
-    lead = f'{strong} strong match{"es" if strong != 1 else ""} · ' if strong else ''
+    lead = f'{strong} excellent match{"es" if strong != 1 else ""} · ' if strong else ''
     return f'{title}: {lead}{len(jobs)} new ({when})'
 
 
 def text_body(jobs, errors, notes, today, dashboard, title):
     lines = [subject(jobs, today, title), '']
-    for i, (name, floor, _, _) in enumerate(TIERS):
+    for i, (name, _, _) in enumerate(TIERS):
         group = [j for j in jobs if tier_of(j) == i]
         if not group:
             continue
@@ -109,13 +110,15 @@ def text_body(jobs, errors, notes, today, dashboard, title):
             lines.append(f"    {j['company']} · {where(j)} · {posted(j['date'], today)}")
             if j.get('ai'):
                 lines.append(f"    {j['ai']['summary']}")
+                for k, quote in j['ai'].get('evidence', {}).items():
+                    lines.append(f'    {k.title()} — “{quote}”')
             facts = [t for t, _ in chips(j)]
             if facts:
                 lines.append('    ' + ' · '.join(facts))
             c = checks(j)
             if c:
                 lines.append('    Check: ' + '; '.join(c))
-            lines += [f"    {j['url']}", '']
+            lines += [f"    {safe_url(j['url'])}", '']
     if not jobs:
         lines += ['No new qualifying jobs this time.', '']
     if errors:
@@ -144,6 +147,9 @@ def card(job, today, colour, background):
         parts.append(f'<div style="margin-top:8px;font-size:14px;color:#111827">{escape(v["summary"])}</div>')
     if v and v['why']:
         parts.append(f'<div style="margin-top:3px;font-size:13px;color:#6b7280">{escape(v["why"])}</div>')
+    if v:
+        for k, quote in v.get('evidence', {}).items():
+            parts.append(f'<div style="font-size:12px;color:#475569">{escape(k.title())} — “{escape(quote)}”</div>')
     chip_html = ''.join(
         f'<span style="display:inline-block;margin:6px 6px 0 0;padding:2px 8px;border-radius:999px;font-size:12px;'
         f'background:{bg};color:{fg}">{escape(text)}</span>' for text, (fg, bg) in chips(job))
@@ -159,10 +165,10 @@ def card(job, today, colour, background):
 
 def html_body(jobs, errors, notes, today, dashboard, title):
     strong = sum(1 for j in jobs if tier_of(j) == 0)
-    head = (f'{len(jobs)} new job{"s" if len(jobs) != 1 else ""}' + (f' · {strong} strong match{"es" if strong != 1 else ""}' if strong else '')
+    head = (f'{len(jobs)} new job{"s" if len(jobs) != 1 else ""}' + (f' · {strong} excellent match{"es" if strong != 1 else ""}' if strong else '')
             if jobs else 'No new qualifying jobs this time')
     sections = []
-    for i, (name, floor, colour, background) in enumerate(TIERS):
+    for i, (name, colour, background) in enumerate(TIERS):
         group = [j for j in jobs if tier_of(j) == i]
         if not group:
             continue

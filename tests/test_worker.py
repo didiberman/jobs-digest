@@ -64,8 +64,9 @@ class MatchingTests(unittest.TestCase):
         b = dict(a, company='EXAMPLE', title='Platform engineer')
         self.assertEqual(main.key(a), main.key(b))
 
-    def test_board_workplace_field_drops_hybrid(self):
-        self.assertIsNone(main.classify(dict(job(), workplace='Hybrid'), 'DE', CFG, 7))
+    def test_board_workplace_respects_office_limit(self):
+        self.assertIsNone(main.classify(dict(job(), workplace='Hybrid'), 'DE', dict(CFG, max_office_days_month=0), 7))
+        self.assertIsNotNone(main.classify(dict(job(DESCRIPTION + ' Meet in London two days a month.'), workplace='Hybrid'), 'GB', CFG, 7))
         self.assertIsNotNone(main.classify(dict(job(), workplace='Hybrid'), 'DE', dict(CFG, require_fully_remote=False), 7))
         self.assertIsNotNone(main.classify(dict(job(), workplace='Remote'), 'DE', CFG, 7))
 
@@ -357,9 +358,9 @@ class AiReviewFlowTests(unittest.TestCase):
         text, html = msg.get_body(('plain',)).get_content(), msg.get_body(('html',)).get_content()
         self.assertIn('[8/10]', text)
         self.assertIn('EKS platform role.', text)
-        self.assertIn('Strong matches', html)
+        self.assertIn('Excellent matches', html)
         self.assertIn('✓ Fully remote', html)
-        self.assertEqual(msg['Subject'], f"Job digest: 1 strong match · 1 new ({main.TODAY.strftime('%-d %b')})")
+        self.assertEqual(msg['Subject'], f"Job digest: 1 excellent match · 1 new ({main.TODAY.strftime('%-d %b')})")
 
     def test_email_escapes_and_drops_unsafe_links(self):
         j = dict(self.strong, title='<b>x</b>', url='javascript:alert(1)', ai=verdict(summary='<script>'), flags=[])
@@ -374,8 +375,8 @@ class AiReviewFlowTests(unittest.TestCase):
                 dict(self.strong, title='C', ai=None, flags=['Not AI-checked'])]
         with patch.dict(main.os.environ, {'SMTP_USER': 'a@example.com'}):
             text = main.make_message(jobs, ['DE failed'], [], 'b@example.com').get_body(('plain',)).get_content()
-        self.assertLess(text.index('STRONG MATCHES'), text.index('GOOD MATCHES'))
-        self.assertLess(text.index('GOOD MATCHES'), text.index('WORTH A LOOK'))
+        self.assertLess(text.index('EXCELLENT MATCHES'), text.index('GOOD MATCHES'))
+        self.assertLess(text.index('GOOD MATCHES'), text.index('UNREVIEWED'))
         self.assertIn('Not checked by AI', text)
         self.assertIn('DE failed', text)
 
@@ -479,11 +480,11 @@ class AuditFixTests(unittest.TestCase):
         out = ai.flags(verdict(fully_remote='unclear', concerns=['Fully remote working is not stated', 'Go experience needed']))
         self.assertEqual(out, ['Confirm fully remote', 'Go experience needed'])
 
-    def test_rank_prefers_confirmed_remote_at_equal_fit(self):
+    def test_rank_prefers_confirmed_eligibility_before_fit(self):
         sure = {'title': 'B', 'score': 5, 'ai': verdict(fit_score=9)}
         unsure = {'title': 'A', 'score': 20, 'ai': verdict(fit_score=9, fully_remote='unclear')}
         better = {'title': 'C', 'score': 5, 'ai': verdict(fit_score=10, fully_remote='unclear')}
-        self.assertEqual([j['title'] for j in sorted([unsure, sure, better], key=main.rank)], ['C', 'B', 'A'])
+        self.assertEqual([j['title'] for j in sorted([unsure, sure, better], key=main.rank)], ['B', 'C', 'A'])
 
 
 if __name__ == '__main__': unittest.main()

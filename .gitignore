@@ -3,3 +3,8 @@ __pycache__/
 .venv/
 gha-creds-*.json
 .env
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfplan
+crash.log

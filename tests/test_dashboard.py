@@ -128,33 +128,20 @@ class DashboardTests(unittest.TestCase):
         self.assertLess(body.index('<span>title</span>'), body.index('<span>not English</span>'))
         self.assertIn('<span class="num">120</span>', body)
 
-    def test_balances_are_read_live(self):
-        self.d._balances.update(at=0, data={})
-        self.secrets.update({'/secrets/apify/token': 'a', '/secrets/openrouter/key': 'k'})
-        apify = {'used': 1.2, 'limit': 5.0, 'remaining': 3.8, 'resets': '2027-01-22'}
-        orouter = {'used': 92.26, 'limit': 105.0, 'remaining': 12.74, 'key_today': 1.22, 'key_month': 2.61}
-        stale = {'apify': {'remaining': 4.0, 'limit': 5}, 'openrouter': {'remaining': 3.78, 'limit': 95}, 'at': '2026-12-20T09:06:00+00:00'}
-        self.d.read_json.side_effect = lambda name: {'balances': stale} if name == 'state.json' else {}
-        with patch.object(self.d.live, 'apify', return_value=apify) as a, patch.object(self.d.live, 'openrouter', return_value=orouter):
-            self.login()
-            body = self.c.get('/app').get_data(as_text=True)
-            self.c.get('/app')
-        self.assertEqual(a.call_count, 1)                      # cached between page loads
-        self.assertIn('$12.74', body)
-        self.assertNotIn('$3.78', body)
-        self.assertIn('$2.61', body)                           # this key's spend this month
-        self.assertIn('Live', body)
-        self.d._balances.update(at=0, data={})
-
-    def test_balances_fall_back_to_last_run(self):
-        self.d._balances.update(at=0, data={})
-        stale = {'openrouter': {'remaining': 3.78, 'limit': 95}, 'at': '2026-12-20T09:06:00+00:00'}
-        self.d.read_json.side_effect = lambda name: {'balances': stale} if name == 'state.json' else {}
+    def test_balance_snapshot_needs_no_provider_keys(self):
+        snapshot = {'openrouter': {'remaining': 12.74, 'limit': 105, 'key_today': 1.22, 'key_month': 2.61},
+                    'at': '2026-12-20T09:06:00+00:00'}
+        self.d.read_json.side_effect = lambda name: {'balances': snapshot} if name == 'state.json' else {}
         self.login()
-        body = self.c.get('/app').get_data(as_text=True)
-        self.assertIn('$3.78', body)
-        self.assertIn('From the last run', body)
-        self.d._balances.update(at=0, data={})
+        with patch.object(self.d, 'read_secret', side_effect=AssertionError):
+            body = self.c.get('/app').get_data(as_text=True)
+        self.assertIn('$12.74', body)
+        self.assertIn('$2.61', body)
+        self.assertIn('Worker snapshot', body)
+
+    def test_no_snapshot(self):
+        self.login()
+        self.assertIn('Shown after the next run', self.c.get('/app').get_data(as_text=True))
 
     def test_post_without_csrf_rejected(self):
         self.login()

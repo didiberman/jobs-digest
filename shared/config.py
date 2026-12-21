@@ -7,8 +7,10 @@ OpenRouter account balance runs out, and alert emails warn when a balance is low
 The defaults are a worked example (remote platform engineering in the UK and Germany).
 Change the profile, keywords, countries and keyword rules from the dashboard for any other search.
 """
+import datetime as dt
 import json
 import re
+from urllib.parse import urlsplit
 
 # Example profile. Replace it from the dashboard; the saved version lives in the state bucket.
 CANDIDATE = """Senior platform / DevOps engineer. Strongest in Kubernetes (managed clusters on AWS),
@@ -16,7 +18,7 @@ Terraform, GitOps (Argo CD or Flux) and platform security. Holds Kubernetes cert
 Languages: fluent English, basic German.
 
 Hard requirements for a role:
-- Fully remote. Occasional offsites (a few times a year) are fine; regular office days are not.
+- Remote work preferred. Apply the office attendance limit in Settings.
 - Must be workable from one of the searched countries.
 - Job ad written in English.
 - No fluency required in a language I don't speak. No security clearance."""
@@ -70,6 +72,7 @@ DEFAULTS = {
     'email_to': '',
     'require_english_ad': True,
     'require_fully_remote': True,
+    'max_office_days_month': 3,
     'exclude_language_required': True,
     'exclude_clearance': True,
     'exclude_contract': False,
@@ -100,6 +103,7 @@ DEFAULTS = {
 
 # (type, min, max) for numbers.
 NUMBERS = {
+    'max_office_days_month': (int, 0, 3),
     'interval_days': (int, 1, 30),
     'max_jobs_per_board': (int, 5, 200),
     'apify_parallel_runs': (int, 1, 5),
@@ -265,3 +269,35 @@ def save(bucket, cfg, generation):
     bucket.blob('config.json').upload_from_string(
         json.dumps(clean, indent=2), content_type='application/json', if_generation_match=generation)
     return clean
+
+# Used by both the email and dashboard, including digests saved before this release.
+TIERS = {'strong': 'Excellent matches', 'good': 'Good matches',
+         'verify': 'Needs verification', 'unchecked': 'Unreviewed'}
+
+
+def tier(job):
+    v = job.get('ai')
+    if not v:
+        return 'unchecked'
+    if (v.get('country_ok') != 'yes' or v.get('fully_remote') not in ('yes', 'limited')
+            or v.get('clearance') != 'not_mentioned' or v.get('other_language') == 'required'):
+        return 'verify'
+    return 'strong' if v['fit_score'] >= 8 else 'good'
+
+
+def active_lock(lock):
+    return bool(lock and lock.get('expires_at', 0) > dt.datetime.now(dt.timezone.utc).timestamp())
+
+
+def schedule_base(state):
+    return state.get('last_sent') or (state.get('last_attempt') if 'status' not in state else None)
+
+
+def safe_url(url):
+    try:
+        parts = urlsplit(url or '')
+        if parts.scheme in ('http', 'https') and parts.hostname and not parts.username:
+            return url
+    except (ValueError, AttributeError):
+        pass
+    return ''

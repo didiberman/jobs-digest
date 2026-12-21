@@ -1,5 +1,4 @@
 import datetime as dt
-import hashlib
 import json
 import logging
 import os
@@ -7,7 +6,8 @@ import re
 import smtplib
 import ssl
 import time
-import unicodedata
+import uuid
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 
@@ -16,6 +16,9 @@ from google.cloud import storage
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
 import ai
+import attendance
+import identity
+from identity import clean, company_name, key, norm as _norm
 import arbeitnow
 import balances as live
 import config
@@ -26,7 +29,7 @@ API = 'https://api.apify.com/v2'
 ACTOR = 'centorprat~multi-job-board-scraper'
 TODAY = dt.datetime.now(dt.timezone.utc).date()
 APIFY_TIMEOUT = 900  # seconds per country run; a run that overruns keeps what it collected
-ITEM_FIELDS = 'title,company,location,workplace,jobType,salary,postedAt,description,url,board,alsoOn,seniorityClass'
+ITEM_FIELDS = 'title,company,location,workplace,jobType,salary,postedAt,description,url,board,alsoOn,seniorityClass,applyUrl,applicationUrl,requisitionId,jobRequisitionId'
 DASHBOARD = os.environ.get('DASHBOARD_URL', '')
 # Places outside the actor's country list that remote boards use as ad locations.
 OTHER_PLACES = ['apac', 'asia', 'asia pacific', 'latam', 'latin america', 'americas', 'north america', 'south america',
@@ -37,11 +40,6 @@ OTHER_PLACES = ['apac', 'asia', 'asia pacific', 'latam', 'latin america', 'ameri
 # Words that turn "German ..." into a nice-to-have rather than a requirement.
 SOFT_LANGUAGE = re.compile(r'\b(?:preferred|a plus|nice to have|nice-to-have|not required|not a must|not necessary|advantage|'
                            r'advantageous|beneficial|bonus|helpful|desirable|von vorteil|wünschenswert|optional)\b')
-
-
-def clean(s):
-    s = unicodedata.normalize('NFKC', s or '').lower()
-    return re.sub(r'\s+', ' ', s).strip()
 
 
 def classify(job, country, cfg, min_score):
@@ -60,20 +58,19 @@ def screen(job, country, cfg, min_score, targets=None):
     job_type = clean(job.get('jobType') or '')
     if not desc or len(desc) < 120:
         return None, 'too short'
-    # The board's own workplace field is reliable for hybrid/on-site; "remote" still gets checked below and by the AI.
-    if cfg['require_fully_remote'] and workplace in ('hybrid', 'on-site', 'onsite', 'on site', 'office'):
-        return None, 'board says hybrid/on-site'
+    days = attendance.office_days(text)
+    if cfg['require_fully_remote']:
+        limit = cfg['max_office_days_month']
+        if workplace in ('on-site', 'onsite', 'on site', 'office') or (workplace == 'hybrid' and not limit):
+            return None, 'board says hybrid/on-site'
+        if days is not None and days > limit:
+            return None, 'office days'
     if cfg['exclude_contract'] and re.search(r'contract|freelance|temporary', job_type):
         return None, 'contract'
     if cfg['title_terms'] and not any(term_in(t, clean(title)) for t in cfg['title_terms']):
         return None, 'title'
-    if cfg['exclude_clearance']:
-        # BPSS / "baseline" is a standard UK pre-employment check, not a security clearance.
-        text_c = re.sub(r'(?:security )?clearance\W{0,3}(?:level\W{0,3})?(?:bpss|baseline)\b|\b(?:bpss|baseline)(?: security)?(?: clearance| check)?', ' ', text)
-        if re.search(r'\b(sc|dv|developed vetting|security check|sicherheitsüberprüfung|sicherheitsueberpruefung|ü2|sü2)\b.{0,65}\b(required|essential|mandatory|cleared|voraussetzung|erforderlich)\b|\b(required|active|current|must hold|holding|existing)\b.{0,50}\b(sc|dv|security clearance)\b|\bsc[ -]cleared\b', text_c):
-            return None, 'clearance'
-        if re.search(r'\b(?:sc clearance|sc security clearance|security clearance|sc[ -]cleared|dv clearance|uk clearance)\b', text_c) and not re.search(r'no (?:sc |security )?clearance (?:is )?(?:required|needed)', text_c):
-            return None, 'clearance'
+    if cfg['exclude_clearance'] and attendance.clearance_required(text):
+        return None, 'clearance'
     # Language rules here only recognise German; the AI review handles every language.
     if cfg['exclude_language_required'] and german_required(text):
         return None, 'language required'
@@ -99,8 +96,10 @@ def screen(job, country, cfg, min_score, targets=None):
         flags.append('Check German-language requirement')
     if cfg['require_fully_remote'] and travel_share(text) >= 30:
         return None, 'travel'
-    if cfg['require_fully_remote'] and re.search(r'\b(?:[4-5]|four|five)\s+days?\s+(?:per|a|each)\s+(?:month|week)|\b(?:[2-5]|two|three|four|five)\s+days?\s+(?:per|a|each)\s+week|\b(?:50|60|70|80|90|100)\s*%\s+(?:in[ -]office|on[ -]site|onsite|office)', text):
+    if cfg['require_fully_remote'] and re.search(r'\b(?:50|60|70|80|90|100)\s*%\s+(?:in[ -]office|on[ -]site|onsite|office)', text):
         return None, 'office days'
+    if workplace == 'hybrid' and days is None:
+        flags.append('Confirm monthly office attendance')
     if re.search(r'\b(?:hybrid|on[ -]site|in[ -]office|office|travel|customer sites|client sites|visits)\b', text):
         flags.append('Confirm office and travel frequency')
     if not re.search(r'fully remote|100\s*%\s*remote|remote first|remote-first|work from anywhere|remote (?:within|in|from|across)|remote work|work remotely', text):
@@ -123,6 +122,8 @@ def screen(job, country, cfg, min_score, targets=None):
             break
     return {'title': title, 'company': job.get('company') or 'Employer not stated',
             'location': job.get('location') or country, 'url': job.get('url') or job.get('jobUrl') or '',
+            'req_id': job.get('requisitionId') or job.get('jobRequisitionId'),
+            'apply_url': job.get('applyUrl') or job.get('applicationUrl'), 'office_days': days,
             'date': (job.get('postedAt') or '')[:10], 'country': country, 'countries': list(targets), 'score': score,
             'reasons': reasons, 'flags': list(dict.fromkeys(flags)),
             'salary': salary_text(job.get('salary')), 'workplace': job.get('workplace') or '', 'job_type': job.get('jobType') or '',
@@ -171,52 +172,19 @@ def salary_text(s):
     return ' '.join(x for x in (s.get('currency') or '', rng) if x) + (f" / {s['period']}" if s.get('period') else '')
 
 
-# Legal-form words that vary between boards ("Quantum Systems" vs "Quantum-Systems GmbH").
-LEGAL_FORMS = {'gmbh', 'mbh', 'ag', 'se', 'kg', 'co', 'ltd', 'limited', 'plc', 'llc', 'inc', 'incorporated', 'corp',
-               'corporation', 'bv', 'nv', 'sa', 'sas', 'sarl', 'srl', 'spa', 'ab', 'as', 'oy', 'aps', 'pty'}
-
-
-def company_name(s):
-    words = re.findall(r'[a-z0-9]+', clean(s))
-    while len(words) > 1 and words[-1] in LEGAL_FORMS:
-        words.pop()
-    return ''.join(words)
-
-
-def _norm(s):
-    return re.sub(r'[^a-z0-9]+', '', clean(s))
-
-
-def key(job):
-    """Same company + title = same job, across boards and countries (remote jobs show up in both searches)."""
-    return hashlib.sha256((company_name(job['company']) + '|' + _norm(job['title'])).encode()).hexdigest()
-
-
-def legacy_keys(job):
-    # Older key formats, still honoured until they expire from the state: per country (before 2026-12-20),
-    # and with legal forms like "GmbH" kept in the company name (before 2026-12-21).
-    # Both company spellings are tried, so "Quantum-Systems GmbH" still matches a stored "Quantum Systems".
-    title = _norm(job['title'])
-    out = []
-    for company in dict.fromkeys((_norm(job['company']), company_name(job['company']))):
-        out.append(hashlib.sha256(f'{company}|{title}'.encode()).hexdigest())
-        out += [hashlib.sha256(f'{company}|{title}|{c}'.encode()).hexdigest() for c in job['countries']]
-    return out
-
-
 def add_candidate(found, parsed, seen, rejected):
-    """Add a lead unless already emailed or AI-rejected. Merges the same job found in several countries."""
-    identity = key(parsed)
-    if any(k in seen or k in rejected for k in [identity] + legacy_keys(parsed)):
+    parsed['_sig'] = identity.signature(parsed)
+    if identity.remembered(parsed, seen) or identity.remembered(parsed, rejected):
         return
-    prev = found.get(identity)
-    if prev is None:
-        found[identity] = parsed
-        return
-    countries = [c for c in config.COUNTRIES if c in set(prev['countries']) | set(parsed['countries'])]
-    if parsed['score'] > prev['score']:
-        found[identity] = parsed
-    found[identity]['countries'] = countries
+    match = next((k for k, item in found.items() if identity.matches(item['_sig'], parsed['_sig'])), None)
+    if match is not None:
+        prev = found.pop(match)
+        countries = set(prev['countries']) | set(parsed['countries'])
+        if prev['score'] >= parsed['score']:
+            parsed, prev = prev, parsed
+        parsed['countries'] = [c for c in config.COUNTRIES if c in countries]
+        parsed['_sig']['req'] = parsed['_sig']['req'] or prev['_sig']['req']
+    found[key(parsed)] = parsed
 
 
 def date_window(days):
@@ -341,11 +309,13 @@ def ai_review(candidates, cfg, state, notes, api_key):
     usage = state.get('ai', {})
     if usage.get('month') != month: usage = {'month': month, 'spent': 0.0}
     state['ai'] = usage
+    usage['incomplete'] = False
     keyword_only = [j for j in candidates if j['score'] >= cfg['keyword_min_score']]
     if not cfg['ai_enabled']:
         notes.append('AI review is switched off; ranked by keyword rules only.')
         return keyword_only, [], False
     if not api_key:
+        usage['incomplete'] = bool(candidates)
         notes.append('OpenRouter key is not available; ranked by keyword rules only.')
         return keyword_only, [], False
     queue, rest = candidates[:cfg['ai_max_jobs']], candidates[cfg['ai_max_jobs']:]
@@ -359,13 +329,18 @@ def ai_review(candidates, cfg, state, notes, api_key):
             if job['score'] >= cfg['keyword_min_score']:
                 kept.append(dict(job, flags=job['flags'] + ['Not AI-checked']))
             continue
+        if verdict['fully_remote'] == 'yes' and (job.get('office_days') or verdict.get('office_days_month', -1) > 0):
+            verdict['fully_remote'] = 'limited'
+            verdict['office_days_month'] = max(job.get('office_days') or 0, verdict.get('office_days_month', -1))
         reason = ai.decide(verdict, cfg)
         if reason:
             LOG.info('AI dropped %s (%s): %s', job['title'], job['company'], reason)
+            job['drop_evidence'] = verdict.get('evidence', {})
             dropped.append((job, reason, verdict['fit_score']))
             continue
         kept.append(dict(job, ai=verdict, flags=ai.flags(verdict)))
     kept += [dict(j, flags=j['flags'] + ['Not AI-checked']) for j in rest if j['score'] >= cfg['keyword_min_score']]
+    usage['incomplete'] = bool(rest or failed)
     if rest:
         notes.append(f"{len(rest)} more ads were over the {cfg['ai_max_jobs']}-ad AI limit and used keyword rules only.")
     if reviewer.exhausted:
@@ -422,10 +397,10 @@ def balances_now(token, or_key):
 
 
 def rank(job):
-    """AI fit first; at equal fit, ads with fewer open questions (remote, country) come first, then keyword score."""
+    """Eligibility first, then fit and keyword score."""
     v = job.get('ai')
     unclear = sum(v[k] == 'unclear' for k in ('fully_remote', 'country_ok')) if v else 2
-    return (-(v['fit_score'] if v else -1), unclear, -job['score'], job['title'].lower())
+    return (list(config.TIERS).index(config.tier(job)), -(v['fit_score'] if v else -1), unclear, -job['score'], job['title'].lower())
 
 
 def take_run_request(bucket):
@@ -445,7 +420,7 @@ def due(state, cfg, forced):
         return None
     if cfg['paused']:
         return 'Paused in settings'
-    last = state.get('last_attempt')
+    last = config.schedule_base(state)
     if last and (TODAY - dt.date.fromisoformat(last)).days < cfg['interval_days']:
         return f"Last run {last}; next after {cfg['interval_days']} days"
     return None
@@ -456,63 +431,50 @@ def public(job):
                                     'salary', 'workplace', 'job_type', 'board', 'also_on')}
 
 
-def main():
-    logging.basicConfig(level=logging.INFO)
-    client = storage.Client()
-    bucket = client.bucket(os.environ['STATE_BUCKET'])
-    cfg, _, cfg_error = config.load(bucket)
-    forced = take_run_request(bucket)
-    blob = bucket.blob('state.json')
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+
+
+@contextmanager
+def run_lock(bucket):
+    # Longer than Cloud Run's 60-minute task timeout. Compare generations on takeover and release.
+    lock = bucket.blob('run_lock.json')
     try:
-        blob.reload()
-        generation = blob.generation
-        state = json.loads(blob.download_as_text(if_generation_match=generation))
-    except NotFound:
-        state, generation = {}, 0
-    skip = due(state, cfg, forced)
-    if skip:
-        LOG.info('Not running: %s', skip)
-        return
-    state['last_attempt'] = TODAY.isoformat()
-    state['last_attempt_at'] = dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
-    try:
-        blob.upload_from_string(json.dumps(state), content_type='application/json', if_generation_match=generation)
+        try:
+            lock.reload()
+            generation = lock.generation
+            if config.active_lock(json.loads(lock.download_as_text(if_generation_match=generation))):
+                yield False
+                return
+        except NotFound:
+            generation = 0
+        lock.upload_from_string(json.dumps({'expires_at': time.time() + 3900}), content_type='application/json',
+                                if_generation_match=generation)
     except PreconditionFailed:
-        LOG.info('Another execution is running')
+        yield False
         return
-    token = read_secret('/secrets/apify/token')
-    password = read_secret('/secrets/mail/password')
-    or_key = read_secret('/secrets/openrouter/key')
-    to = cfg['email_to'] or os.environ['EMAIL_TO']
+    try:
+        yield True
+    finally:
+        try:
+            lock.delete(if_generation_match=lock.generation)
+        except (NotFound, PreconditionFailed):
+            LOG.warning('Run lease was already removed or replaced')
 
-    def save_state():
-        blob.reload()
-        blob.upload_from_string(json.dumps(state), content_type='application/json', if_generation_match=blob.generation)
 
-    def alert(balances, exhausted=()):
-        state['balances'] = dict(balances, at=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
-        lines = check_alerts(state, cfg, balances, set(exhausted))
-        if lines:
-            try: send_alert(lines, password, to)
-            except Exception: LOG.exception('Could not send alert email')
-
-    balances = balances_now(token, or_key)
-    if balances.get('apify', {}).get('remaining', 1) <= 0.01:
-        LOG.warning('Apify balance used up; not searching')
-        alert(balances, {'apify'})
-        state['last_skip'] = {'at': TODAY.isoformat(), 'reason': 'Apify balance used up'}
-        save_state()
-        return
+def collect(cfg, state, forced, token, or_key, balances):
     cutoff = lambda days: (TODAY - dt.timedelta(days=days)).isoformat()
-    seen = {k: v for k, v in state.get('seen', {}).items() if v >= cutoff(90)}
-    # Ads the AI already dropped are not re-reviewed while they can still appear in the search window.
-    rejected = {k: v for k, v in state.get('rejected', {}).items() if v >= cutoff(30)}
+    seen = identity.retain(state.get('seen', {}), cutoff(90))
+    policy = identity.policy(cfg)
+    rejected = identity.retain(state.get('rejected', {}), cutoff(30)) if state.get('policy') == policy else {}
     found, errors, notes = {}, [], []
-    if cfg_error: notes.append(cfg_error)
     # One run per country, or per (country, keyword) when running in parallel: each keyword takes minutes per run.
     parallel = cfg['apify_parallel_runs']
     groups = [None] if parallel == 1 else [[k] for k in cfg['keywords']]
     plan = search_plan(cfg)
+    if plan and (not token or balances.get('apify', {}).get('remaining', 1) <= 0.01):
+        errors.append('Paid searches skipped because Apify credentials or credit are unavailable.')
+        plan = {}
     tasks = [(c, g) for c in plan for g in groups]
     # Worldwide sources are read once per run; each ad is a candidate for every country that has the source on.
     targets_for = {b: [c for c in cfg['countries'] if b in cfg['boards'][c]] for b in ('remote', 'arbeitnow')}
@@ -521,7 +483,7 @@ def main():
         if targets_for['arbeitnow']:
             futures.append((targets_for['arbeitnow'][0], 'Arbeitnow', pool.submit(fetch_arbeitnow, cfg)))
         futures += [(c, f"{c} '{g[0]}'" if g else c, pool.submit(fetch_country, c, token, cfg, g, plan[c])) for c, g in tasks]
-    funnel = {}
+    funnel, completed, partial = {}, 0, False
     min_score = cfg['prefilter_min_score'] if cfg['ai_enabled'] else cfg['keyword_min_score']
     for country, label, future in futures:
         try:
@@ -530,12 +492,22 @@ def main():
             LOG.exception('%s search failed', label)
             errors.append(f'{label} search failed: {exc}')
             continue
-        if note: notes.append(note)
+        completed += 1
+        if note:
+            partial = True
+            notes.append(note)
         for row in rows:
+            if not isinstance(row, dict):
+                funnel['malformed'] = funnel.get('malformed', 0) + 1
+                continue
             board = str(row.get('board') or '')
             targets = targets_for['remote'] if board.startswith('remote') else targets_for.get(board) or [country]
-            parsed, reason = screen(row, country, cfg, min_score, targets)
-            if not parsed or not parsed['url'] or not parsed['date']:
+            try:
+                parsed, reason = screen(row, country, cfg, min_score, targets)
+            except (TypeError, ValueError, AttributeError):
+                funnel['malformed'] = funnel.get('malformed', 0) + 1
+                continue
+            if not parsed or not digest_email.safe_url(parsed['url']) or not parsed['date']:
                 reason = reason or 'no link or date'
                 funnel[reason] = funnel.get(reason, 0) + 1
                 continue
@@ -548,26 +520,121 @@ def main():
                 continue
             funnel['passed'] = funnel.get('passed', 0) + 1
             add_candidate(found, parsed, seen, rejected)
+    if not completed:
+        raise RuntimeError('No search completed. ' + ' '.join(errors))
     candidates = sorted(found.values(), key=lambda x: (-x['score'], x['title'].lower()))
     kept, dropped, ai_exhausted = ai_review(candidates, cfg, state, notes, or_key)
-    for job, _, _ in dropped: rejected[key(job)] = TODAY.isoformat()
+    for job, _, _ in dropped:
+        rejected[key(job)] = dict(job['_sig'], at=TODAY.isoformat())
     jobs = sorted(kept, key=rank)[:cfg['max_email_jobs']]
-    balances = balances_now(token, or_key)
-    alert(balances, ['openrouter'] if ai_exhausted else [])
-    if balances:
-        notes.append('Balances: ' + '; '.join(f"{k} ${b['remaining']:.2f} left" for k, b in balances.items()))
-    send(make_message(jobs, errors, notes, to, cfg['digest_title']), password)
-    for job in jobs: seen[key(job)] = TODAY.isoformat()
-    state['seen'] = seen
-    state['rejected'] = rejected
-    state['last_sent'] = TODAY.isoformat()
-    save_state()
-    digest = {'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'forced': forced,
-              'candidates': len(candidates), 'funnel': funnel, 'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
-              'dropped': [{'title': j['title'], 'company': j['company'], 'url': j['url'], 'country': '/'.join(j['countries']),
-                           'reason': reason, 'fit': fit} for j, reason, fit in dropped]}
-    bucket.blob('digest.json').upload_from_string(json.dumps(digest), content_type='application/json')
-    LOG.info('Sent digest with %s jobs and %s search errors', len(jobs), len(errors))
+    state.update(seen=seen, rejected=rejected, policy=policy)
+    digest = {'at': now(), 'forced': forced, 'candidates': len(candidates), 'funnel': funnel,
+              'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
+              'dropped': [{'title': j['title'], 'company': j['company'], 'url': j['url'],
+                           'country': '/'.join(j['countries']), 'reason': reason, 'fit': fit,
+                           'evidence': j.get('drop_evidence', {})} for j, reason, fit in dropped]}
+    return {'id': uuid.uuid4().hex, 'digest': digest, 'title': cfg['digest_title'],
+            'to': cfg['email_to'] or os.environ['EMAIL_TO'],
+            'identities': {key(j): j['_sig'] for j in jobs},
+            'partial': bool(errors or partial or ai_exhausted or state['ai']['incomplete'])}, ai_exhausted
+
+
+def deliver(bucket, state, save, password):
+    pending = state['outbox']
+    d = pending['digest']
+    if not pending.get('sent_at'):
+        message = make_message(d['jobs'], d['errors'], d['notes'], pending['to'], pending['title'])
+        message['Message-ID'] = f"<{pending['id']}@jobs-digest.local>"
+        send(message, password)
+        pending['sent_at'] = now()
+        for k, sig in pending['identities'].items():
+            state['seen'][k] = dict(sig, at=TODAY.isoformat())
+        state.update(last_sent=TODAY.isoformat(), last_success_at=pending['sent_at'])
+        save()  # A retry after this checkpoint only has to publish the dashboard.
+    bucket.blob('digest.json').upload_from_string(json.dumps(d), content_type='application/json')
+    state['status'] = 'partial' if pending['partial'] else 'successful'
+    state.pop('outbox')
+    save()
+    LOG.info('Sent digest with %s jobs and %s search errors', len(d['jobs']), len(d['errors']))
+
+
+def execute(bucket):
+    cfg, _, error = config.load(bucket)
+    if error:
+        raise ValueError('Invalid stored settings. Refusing to run with fallback values.')
+    forced = take_run_request(bucket)
+    blob = bucket.blob('state.json')
+    try:
+        blob.reload()
+        generation = blob.generation
+        state = json.loads(blob.download_as_text(if_generation_match=generation))
+    except NotFound:
+        state, generation = {}, 0
+
+    def save():
+        nonlocal generation
+        blob.upload_from_string(json.dumps(state), content_type='application/json', if_generation_match=generation)
+        generation = blob.generation
+
+    if cfg['paused'] and not forced:
+        return
+    token = read_secret('/secrets/apify/token')
+    or_key = read_secret('/secrets/openrouter/key')
+    password = read_secret('/secrets/mail/password')
+    skip = due(state, cfg, forced)
+    if skip and not state.get('outbox'):
+        LOG.info('Not running: %s', skip)
+        snapshot = balances_now(token, or_key)
+        if snapshot:
+            state['balances'] = dict(snapshot, at=now())
+            save()
+        return
+    state.update(last_attempt=TODAY.isoformat(), last_attempt_at=now(), status='running')
+    state.pop('last_error', None)
+    state.pop('last_skip', None)
+    save()
+
+    def refresh(exhausted=()):
+        balances = balances_now(token, or_key)
+        state['balances'] = dict(balances, at=now())
+        previous = dict(state.get('alerts', {}))
+        lines = check_alerts(state, cfg, balances, set(exhausted))
+        if lines:
+            try:
+                send_alert(lines, password, cfg['email_to'] or os.environ['EMAIL_TO'])
+            except Exception:
+                state['alerts'] = previous
+                LOG.exception('Could not send alert email')
+        return balances
+
+    try:
+        if 'outbox' not in state:
+            balances = refresh()
+            pending, exhausted = collect(cfg, state, forced, token, or_key, balances)
+            state['outbox'] = pending
+            save()  # Durable before SMTP. Never rescrape to retry a queued email.
+            latest = refresh(['openrouter'] if exhausted else [])
+            if latest:
+                pending['digest']['notes'].append('Balances: ' + '; '.join(
+                    f"{k} ${b['remaining']:.2f} left" for k, b in latest.items()))
+            save()
+        deliver(bucket, state, save, password)
+    except Exception as exc:
+        # Never overwrite another writer's generation or mark an undelivered digest as successful.
+        state.update(status='failed', last_error=type(exc).__name__)
+        if not isinstance(exc, PreconditionFailed):
+            save()
+        raise
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    bucket = storage.Client().bucket(os.environ['STATE_BUCKET'])
+    with run_lock(bucket) as acquired:
+        if acquired:
+            execute(bucket)
+        else:
+            LOG.info('Another execution holds the run lease')
 
 
 if __name__ == '__main__':

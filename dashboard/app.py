@@ -26,7 +26,6 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import storage
 
-import balances as live
 import config
 
 LOG = logging.getLogger('dashboard')
@@ -48,7 +47,10 @@ def read_secret(path):
         return ''
 
 
+if bool(ACCESS_TEAM) != bool(ACCESS_AUD) or (ACCESS_EMAILS and not ACCESS_AUD):
+    raise RuntimeError('Incomplete Cloudflare Access configuration')
 app = Flask(__name__)
+app.template_filter('safe_url')(config.safe_url)
 app.secret_key = read_secret('/secrets/dashboard-session/value') or secrets.token_urlsafe(32)
 app.config.update(SESSION_COOKIE_NAME='__Host-jobs', SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=12))
@@ -65,10 +67,6 @@ _bucket = None
 _failures = {}
 _lock = threading.Lock()
 _models = {'at': 0, 'items': {}}
-_balances = {'at': 0, 'data': {}}
-BALANCE_TTL = 300  # seconds; balances are read live, at most every 5 minutes
-
-
 def bucket():
     global _bucket
     if _bucket is None:
@@ -245,26 +243,6 @@ def openrouter_models():
     return _models['items']
 
 
-def live_balances(snapshot):
-    """Apify and OpenRouter balances read now (cached briefly). Falls back per account to the worker's
-    snapshot from its last run when a key isn't mounted or the read fails."""
-    if time.time() - _balances['at'] > BALANCE_TTL:
-        data = {}
-        for kind, fn, path in (('apify', live.apify, '/secrets/apify/token'), ('openrouter', live.openrouter, '/secrets/openrouter/key')):
-            secret = read_secret(path)
-            if not secret:
-                continue
-            try:
-                data[kind] = dict(fn(secret), live=True)
-            except Exception as exc:
-                LOG.warning('Could not read %s balance: %s', kind, type(exc).__name__)
-        _balances.update(at=time.time(), data=data, when=dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'))
-    out = {k: v for k, v in (snapshot or {}).items() if k in ('apify', 'openrouter')}
-    out.update(_balances['data'])
-    out['at'] = _balances.get('when') if _balances['data'] else (snapshot or {}).get('at')
-    return out
-
-
 def model_price(model_id):
     m = openrouter_models().get(model_id)
     if not m:
@@ -281,7 +259,7 @@ def next_run(state, cfg):
         return 'Paused'
     now = dt.datetime.now(TZ)
     day = now.date()
-    last = state.get('last_attempt')
+    last = None if state.get('outbox') else config.schedule_base(state)
     if last:
         day = max(day, dt.date.fromisoformat(last) + dt.timedelta(days=cfg['interval_days']))
     slot = dt.datetime.combine(day, dt.time(9), TZ)
@@ -297,14 +275,20 @@ def index():
     state, digest = read_json('state.json'), read_json('digest.json')
     month = dt.date.today().strftime('%Y-%m')
     ai_use = state.get('ai', {}) if state.get('ai', {}).get('month') == month else {}
-    pending = bucket().blob('run_request.json').exists()
+    running = config.active_lock(read_json('run_lock.json'))
+    pending = running or bucket().blob('run_request.json').exists()
+    for job in digest.get('jobs', []):
+        job['tier'] = config.tier(job)
+    digest.get('jobs', []).sort(key=lambda j: list(config.TIERS).index(j['tier']))
     status = {
         'last_attempt': state.get('last_attempt_at') or state.get('last_attempt'),
         'last_sent': state.get('last_sent'),
-        'failed': bool(state.get('last_attempt') and state.get('last_attempt') != state.get('last_sent')),
+        'result': 'running' if running else ('failed' if state.get('status') == 'running' else state.get('status')),
+        'retry': bool(state.get('outbox')),
+        'error': state.get('last_error'),
         'last_skip': state.get('last_skip'),
         'next_run': next_run(state, cfg),
-        'balances': live_balances(state.get('balances')),
+        'balances': state.get('balances') or {},
         'alerts': state.get('alerts', {}),
         'ai_spent': ai_use.get('spent', 0.0),
         'seen': len(state.get('seen', {})),
@@ -312,7 +296,7 @@ def index():
         'pending': pending,
     }
     return render_template('index.html', cfg=cfg, generation=generation, cfg_error=cfg_error, status=status,
-                           digest=digest, numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
+                           digest=digest, tiers=config.TIERS, numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
                            board_names=config.BOARD_NAMES, skill_text=config.skill_lines(cfg['skill_points']),
                            efforts=config.EFFORTS, models=sorted(openrouter_models()), price=model_price(cfg['ai_model']),
                            default_email=os.environ.get('EMAIL_TO', ''), csrf=session['csrf'], user=g.get('email'))
@@ -380,6 +364,9 @@ def reset():
 @app.post(APP + '/run')
 @login_required
 def run_now():
+    if config.active_lock(read_json('run_lock.json')):
+        flash('A run is already in progress.', 'error')
+        return redirect(APP)
     blob = bucket().blob('run_request.json')
     try:
         blob.upload_from_string(json.dumps({'at': dt.datetime.now(dt.timezone.utc).isoformat()}),
@@ -393,7 +380,10 @@ def run_now():
         AuthorizedSession(creds).post(url, json={}, timeout=30).raise_for_status()
     except Exception:
         LOG.exception('Could not start job')
-        blob.delete()
+        try:
+            blob.delete(if_generation_match=blob.generation)
+        except (NotFound, PreconditionFailed):
+            pass
         flash('Could not start the run. Check the dashboard logs.', 'error')
         return redirect(APP)
     flash('Run started. It takes about 5-10 minutes; the email and this page update when it finishes.', 'ok')
