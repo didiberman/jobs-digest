@@ -47,7 +47,11 @@ A run goes through four steps, each narrowing the ads down further:
 
 ## The dashboard
 
-The dashboard has three tabs. **Overview** shows the next run, both account balances from worker snapshots refreshed on daily triggers and searches while active (OpenRouter also shows what your key spent today and this month, including other projects that share it), and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Leads** lists the last digest, filterable by fit and searchable, plus what the AI dropped and why. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
+**Inbox** opens on your latest digest. Search by company, title, location or skill, or select **Needs verification** to focus on uncertain arrangements. The detail pane separates board metadata from excerpts and shows questions to check before applying. The inbox displays no ratings. The matching rules and email still use the configured thresholds.
+
+Use **Save**, **Mark applied**, **Pass** and **Restore** to move a job. **Undo** reverses changes made during the current page session. J/K move through jobs, S saves and X passes. The personal dashboard shares decisions and reading position across signed-in devices. A separate `inbox.json` object retains snapshots of jobs you moved across digest replacements. These decisions don't send applications, train the model or modify the worker's delivery history. Existing installations must apply the [Terraform inbox permission](infra/iam.tf) before deploying the dashboard.
+
+**Runs** shows the next run, both account balances from worker snapshots refreshed on daily triggers and searches while active (OpenRouter also shows what your key spent today and this month, including other projects that share it), and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
 
 | Group | Settings |
 | --- | --- |

@@ -108,3 +108,14 @@ resource "google_secret_manager_secret_iam_member" "access" {
   role      = "roles/secretmanager.secretAccessor"
   member    = local.member[each.value]
 }
+
+# A separate grant keeps the dashboard's config access unchanged during rollout.
+resource "google_storage_bucket_iam_member" "inbox" {
+  bucket = google_storage_bucket.app["state"].name
+  role   = "roles/storage.objectUser"
+  member = local.member.dashboard
+  condition {
+    title      = "digest-dashboard-inbox"
+    expression = "resource.name == 'projects/_/buckets/${var.buckets.state}/objects/inbox.json'"
+  }
+}

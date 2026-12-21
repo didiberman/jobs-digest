@@ -27,6 +27,7 @@ from google.auth.transport.requests import AuthorizedSession
 from google.cloud import storage
 
 import config
+import inbox
 
 LOG = logging.getLogger('dashboard')
 TZ = ZoneInfo(os.environ.get('SCHEDULE_TIMEZONE', 'Europe/Berlin'))
@@ -277,9 +278,8 @@ def index():
     ai_use = state.get('ai', {}) if state.get('ai', {}).get('month') == month else {}
     running = config.active_lock(read_json('run_lock.json'))
     pending = running or bucket().blob('run_request.json').exists()
-    for job in digest.get('jobs', []):
-        job['tier'] = config.tier(job)
-    digest.get('jobs', []).sort(key=lambda j: list(config.TIERS).index(j['tier']))
+    review = read_json(inbox.FILE)
+    entries = inbox.entries(digest, review)
     status = {
         'last_attempt': state.get('last_attempt_at') or state.get('last_attempt'),
         'last_sent': state.get('last_sent'),
@@ -296,10 +296,22 @@ def index():
         'pending': pending,
     }
     return render_template('index.html', cfg=cfg, generation=generation, cfg_error=cfg_error, status=status,
-                           digest=digest, tiers=config.TIERS, numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
+                           digest=digest, entries=entries, position=review.get('position', ''), numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
                            board_names=config.BOARD_NAMES, skill_text=config.skill_lines(cfg['skill_points']),
                            efforts=config.EFFORTS, models=sorted(openrouter_models()), price=model_price(cfg['ai_model']),
                            default_email=os.environ.get('EMAIL_TO', ''), csrf=session['csrf'], user=g.get('email'))
+
+
+@app.post(APP + '/inbox')
+@login_required
+def update_inbox():
+    try:
+        inbox.update(bucket(), request.form)
+    except ValueError:
+        abort(400)
+    except (inbox.Conflict, NotFound):
+        return {'error': 'This job changed. Reload to see the latest inbox.'}, 409
+    return {'ok': True}
 
 
 def form_to_config(form):
