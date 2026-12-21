@@ -5,6 +5,7 @@ COPY dashboard/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY shared/config.py dashboard/app.py dashboard/inbox.py ./
 COPY dashboard/templates ./templates
+COPY dashboard/static ./static
 ENV PYTHONUNBUFFERED=1
 USER nobody
 CMD ["sh", "-c", "exec gunicorn --bind :$PORT --workers 1 --threads 8 --timeout 60 app:app"]
