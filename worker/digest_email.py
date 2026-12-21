@@ -1,6 +1,8 @@
 """Builds the digest email: an HTML card per job, grouped by fit, with a plain-text fallback.
 
 Layout uses tables and inline styles only, because that is what email clients render reliably.
+Gmail cuts off HTML bodies over about 102 KB, so a long digest shows the top jobs in the body and
+attaches the full report as an HTML file.
 """
 import datetime as dt
 from email.message import EmailMessage
@@ -18,6 +20,7 @@ SHORT_NAMES = {'GB': 'UK', 'US': 'US', 'AE': 'UAE'}
 SENIORITY = {'junior': 'Junior', 'mid': 'Mid-level', 'senior': 'Senior', 'staff_plus': 'Staff+'}
 TIERS = [(title, colour, background) for title, (colour, background) in zip(config.TIERS.values(),
          [('#166534', '#dcfce7'), ('#1e40af', '#dbeafe'), ('#854d0e', '#fef3c7'), ('#374151', '#f3f4f6')])]
+MAX_INLINE_BYTES = 90_000  # stays under Gmail's ~102 KB clipping limit with room for headers
 GOOD, WARN, PLAIN = ('#166534', '#ecfdf5'), ('#92400e', '#fffbeb'), ('#374151', '#f3f4f6')
 
 
@@ -163,7 +166,13 @@ def card(job, today, colour, background):
             + ''.join(parts) + '</td></tr></table>')
 
 
-def html_body(jobs, errors, notes, today, dashboard, title):
+def report_name(today):
+    return f'job-digest-{today.isoformat()}.html'
+
+
+def html_body(jobs, errors, notes, today, dashboard, title, shown=None):
+    """shown: the jobs to render as cards (default all). Counts always cover every job."""
+    shown = jobs if shown is None else shown
     strong = sum(1 for j in jobs if tier_of(j) == 0)
     head = (f'{len(jobs)} new job{"s" if len(jobs) != 1 else ""}' + (f' · {strong} excellent match{"es" if strong != 1 else ""}' if strong else '')
             if jobs else 'No new qualifying jobs this time')
@@ -172,9 +181,18 @@ def html_body(jobs, errors, notes, today, dashboard, title):
         group = [j for j in jobs if tier_of(j) == i]
         if not group:
             continue
+        visible = [j for j in shown if tier_of(j) == i]
         label = f'{name} <span style="color:#9ca3af;font-weight:400">({len(group)})</span>'
+        rest = len(group) - len(visible)
+        more = (f'<div style="font-size:13px;color:#6b7280;margin:0 0 12px">+ {rest} more in the attached full report</div>'
+                if rest else '')
         sections.append(f'<h2 style="font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#6b7280;margin:24px 0 10px">{label}</h2>'
-                        + ''.join(card(j, today, colour, background) for j in group))
+                        + ''.join(card(j, today, colour, background) for j in visible) + more)
+    banner = ''
+    if len(shown) < len(jobs):
+        banner = ('<div style="margin-top:14px;padding:10px 14px;border-radius:8px;background:#dbeafe;color:#1e3a8a;font-size:14px">'
+                  f'This email shows the top {len(shown)} of {len(jobs)} jobs. All {len(jobs)} are in the attached '
+                  f'full report, <b>{escape(report_name(today))}</b>.</div>')
     foot = []
     if errors:
         foot.append('<div style="color:#b91c1c;margin-bottom:6px">Search problems: ' + escape('; '.join(errors)) + '</div>')
@@ -189,9 +207,26 @@ def html_body(jobs, errors, notes, today, dashboard, title):
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:640px"><tr><td>
 <div style="font-size:22px;font-weight:700;color:#111827">{escape(title)}</div>
 <div style="font-size:14px;color:#6b7280;margin-top:2px">{today.strftime('%A %-d %B')} · {escape(head)}</div>
-{''.join(sections)}
+{banner}{''.join(sections)}
 <div style="font-size:12px;color:#6b7280;margin-top:24px;border-top:1px solid #e5e7eb;padding-top:12px">{''.join(foot)}</div>
 </td></tr></table></td></tr></table></body></html>"""
+
+
+def size(html):
+    return len(html.encode('utf-8'))
+
+
+def inline_jobs(jobs, errors, notes, today, dashboard, title):
+    """The longest run of top-ranked jobs (in email order) whose body fits under MAX_INLINE_BYTES."""
+    ordered = [j for i in range(len(TIERS)) for j in jobs if tier_of(j) == i]
+    budget = MAX_INLINE_BYTES - size(html_body(jobs, errors, notes, today, dashboard, title, shown=[]))
+    shown = []
+    for job in ordered:
+        budget -= size(card(job, today, '#000000', '#000000'))
+        if budget < 0:
+            break
+        shown.append(job)
+    return shown
 
 
 def build(jobs, errors, notes, sender, to, today, dashboard, title='Job digest'):
@@ -200,5 +235,11 @@ def build(jobs, errors, notes, sender, to, today, dashboard, title='Job digest')
     msg['To'] = to
     msg['Subject'] = subject(jobs, today, title)
     msg.set_content(text_body(jobs, errors, notes, today, dashboard, title))
-    msg.add_alternative(html_body(jobs, errors, notes, today, dashboard, title), subtype='html')
+    full = html_body(jobs, errors, notes, today, dashboard, title)
+    if size(full) <= MAX_INLINE_BYTES:
+        msg.add_alternative(full, subtype='html')
+        return msg
+    shown = inline_jobs(jobs, errors, notes, today, dashboard, title)
+    msg.add_alternative(html_body(jobs, errors, notes, today, dashboard, title, shown=shown), subtype='html')
+    msg.add_attachment(full.encode('utf-8'), maintype='text', subtype='html', filename=report_name(today))
     return msg
