@@ -380,6 +380,27 @@ class AiReviewFlowTests(unittest.TestCase):
         self.assertIn('Not checked by AI', text)
         self.assertIn('DE failed', text)
 
+    def test_short_email_has_no_attachment(self):
+        with patch.dict(main.os.environ, {'SMTP_USER': 'a@example.com'}):
+            msg = main.make_message([dict(self.strong, ai=verdict(), flags=[])], [], [], 'b@example.com')
+        self.assertEqual(list(msg.iter_attachments()), [])
+
+    def test_long_email_stays_under_gmail_limit_and_attaches_full_report(self):
+        jobs = [dict(self.strong, title=f'Job {i:03}', url=f'https://example.com/{i}',
+                     ai=verdict(fit_score=9 - i % 4, summary='Platform role. ' * 20), flags=[]) for i in range(150)]
+        with patch.dict(main.os.environ, {'SMTP_USER': 'a@example.com'}):
+            msg = main.make_message(jobs, [], [], 'b@example.com')
+        body = msg.get_body(('html',)).get_content()
+        self.assertLessEqual(len(body.encode()), main.digest_email.MAX_INLINE_BYTES)
+        self.assertIn('Job 000', body)
+        self.assertIn('more in the attached full report', body)
+        [report] = list(msg.iter_attachments())
+        self.assertEqual(report.get_filename(), f'job-digest-{main.TODAY.isoformat()}.html')
+        full = report.get_content()
+        self.assertTrue(all(f'Job {i:03}' in full for i in range(150)))
+        self.assertNotIn('more in the attached', full)
+        self.assertIn('Job 149', msg.get_body(('plain',)).get_content())
+
     def test_ai_disabled_uses_keyword_threshold(self):
         notes = []
         kept, _, _ = main.ai_review([self.strong, self.weak], dict(CFG, ai_enabled=False), {}, notes, 'key')
