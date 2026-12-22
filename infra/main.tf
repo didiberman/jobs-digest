@@ -41,6 +41,23 @@ resource "google_artifact_registry_repository" "images" {
   location      = var.region
   description   = "Jobs digest container images"
   format        = "DOCKER"
+  # Keep the 5 newest images of each component (worker, dashboard) for rollbacks; delete the rest.
+  # KEEP wins over DELETE. Artifact Registry applies the policies about once a day.
+  cleanup_policy_dry_run = false
+  cleanup_policies {
+    id     = "keep-latest-5"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 5
+    }
+  }
+  cleanup_policies {
+    id     = "delete-older"
+    action = "DELETE"
+    condition {
+      tag_state = "ANY"
+    }
+  }
   lifecycle {
     prevent_destroy = true
   }

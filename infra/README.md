@@ -2,7 +2,7 @@
 
 Use Terraform 1.13.4 and the locked Google provider 8.12.0. Run Terraform locally with an authorized operator identity. The release identity has no Terraform state access. The GCS backend uses locking and a dedicated, versioned bucket. Keep the bucket, saved plans, state and variable files private.
 
-Terraform manages both application buckets, the image repository, five service accounts, GitHub federation, the scheduler, runtime access and release permissions. GitHub Actions owns application images, runtime configuration and secret mounts. Secret **values** stay in Secret Manager. The bootstrap script enables APIs and loads secret values and GitHub settings. It cannot grant the deployment identity project administrator permissions.
+Terraform manages both application buckets, the image repository (it keeps the 5 newest images of each component and deletes older ones), five service accounts, GitHub federation, the scheduler, runtime access and release permissions. GitHub Actions owns application images, runtime configuration and secret mounts. Secret **values** stay in Secret Manager. The bootstrap script enables APIs and loads secret values and GitHub settings. It cannot grant the deployment identity project administrator permissions.
 
 ## Set up
 
