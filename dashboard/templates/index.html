@@ -64,7 +64,7 @@
   <div class="kpis">
     <div class="kpi"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div><div class="s">every {{ cfg.interval_days }} day{{ 's' if cfg.interval_days != 1 }}</div></div>
     <div class="kpi"><div class="k">Last run{% if status.result %} · {{ status.result }}{% endif %}</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
-    <div class="kpi"><div class="k">Jobs emailed</div><div class="v">{{ status.seen }}</div><div class="s">remembered for 90 days</div></div>
+    <div class="kpi"><div class="k">Jobs emailed</div><div class="v">{{ status.seen }}</div><div class="s">remembered for 90 days, or for good once sorted</div></div>
     <div class="kpi"><div class="k">Dropped by AI</div><div class="v">{{ status.rejected }}</div><div class="s">not re-checked for 30 days</div></div>
     {% set orb = status.balances.get('openrouter') or {} %}
     {% if orb.key_month is defined %}

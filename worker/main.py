@@ -414,6 +414,14 @@ def take_run_request(bucket):
         return False
 
 
+def read_inbox(bucket):
+    """The dashboard's inbox decisions; empty until the first one is made."""
+    try:
+        return json.loads(bucket.blob('inbox.json').download_as_text())
+    except NotFound:
+        return {}
+
+
 def due(state, cfg, forced):
     """Return a reason not to run, or None."""
     if forced:
@@ -462,9 +470,10 @@ def run_lock(bucket):
             LOG.warning('Run lease was already removed or replaced')
 
 
-def collect(cfg, state, forced, token, or_key, balances):
+def collect(cfg, state, forced, token, or_key, balances, inbox):
     cutoff = lambda days: (TODAY - dt.timedelta(days=days)).isoformat()
-    seen = identity.retain(state.get('seen', {}), cutoff(90))
+    # Jobs sorted in the dashboard inbox (passed, applied, saved) are never emailed again. Restoring one lifts that.
+    seen = identity.retain(state.get('seen', {}), cutoff(90), identity.sorted_keys(inbox, config.COUNTRIES))
     policy = identity.policy(cfg)
     rejected = identity.retain(state.get('rejected', {}), cutoff(30)) if state.get('policy') == policy else {}
     found, errors, notes = {}, [], []
@@ -610,7 +619,7 @@ def execute(bucket):
     try:
         if 'outbox' not in state:
             balances = refresh()
-            pending, exhausted = collect(cfg, state, forced, token, or_key, balances)
+            pending, exhausted = collect(cfg, state, forced, token, or_key, balances, read_inbox(bucket))
             state['outbox'] = pending
             save()  # Durable before SMTP. Never rescrape to retry a queued email.
             latest = refresh(['openrouter'] if exhausted else [])

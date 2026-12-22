@@ -12,7 +12,7 @@
   </div>
   <div class="review-tools">
     <div class="folders" role="group" aria-label="Job folders">
-    {% for folder, label in [('inbox','To review'), ('saved','Saved'), ('applied','Applied'), ('passed','Passed')] %}
+    {% for folder, label in [('inbox','To review'), ('saved','Saved'), ('applied','Applied'), ('passed','Irrelevant')] %}
       <button data-folder="{{ folder }}" aria-pressed="{{ 'true' if folder == 'inbox' else 'false' }}">{{ label }} <span>{{ entries|selectattr('folder','equalto',folder)|list|length }}</span></button>
     {% endfor %}
     </div>
@@ -37,7 +37,7 @@
       <div id="job-actions" class="row" hidden>
         <button data-move="saved" title="Save (S)">Save</button>
         <button data-move="applied">Mark applied</button>
-        <button data-move="passed" title="Pass (X)">Pass</button>
+        <button data-move="passed" title="Irrelevant: never show this job again (X)">Irrelevant</button>
         <button data-move="inbox">Restore</button>
         <a id="open-ad" class="btn" target="_blank" rel="noopener noreferrer">Open ad ↗</a>
       </div>
@@ -47,7 +47,7 @@
     <span role="status" id="job-notice"></span>
     <button id="undo-move" class="ghost" hidden>Undo</button>
     <span class="spacer"></span>
-    <span class="keys">J / K · Move &nbsp;&nbsp; S · Save &nbsp;&nbsp; X · Pass</span>
+    <span class="keys">J / K · Move &nbsp;&nbsp; S · Save &nbsp;&nbsp; X · Irrelevant</span>
   </div>
   {% set skill_names = {'eks':'EKS','kubernetes':'Kubernetes','terraform':'Terraform','terragrunt':'Terragrunt','aws':'AWS','argocd':'GitOps','security':'Security'} %}
   {% for j in entries %}

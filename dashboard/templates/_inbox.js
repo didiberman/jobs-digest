@@ -90,7 +90,7 @@
           filter(selected === row ? next : selected);
         }
         notice.textContent = reverting ? 'Last change undone.' : $('strong', row).textContent + ' · ' +
-          ({saved:'Saved', applied:'Applied', passed:'Passed', inbox:'Restored'})[target];
+          ({saved:'Saved', applied:'Applied', passed:'Irrelevant, won’t come back', inbox:'Restored'})[target];
         undo.hidden = history.length === 0;
         remember();
       } catch (error) {

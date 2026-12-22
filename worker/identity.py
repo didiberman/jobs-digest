@@ -85,8 +85,16 @@ def remembered(job, cache):
     return key(job) in cache or any(isinstance(v, dict) and matches(job['_sig'], v) for v in cache.values())
 
 
-def retain(cache, cutoff):
-    return {k: v for k, v in cache.items() if (v['at'] if isinstance(v, dict) else v) >= cutoff}
+def sorted_keys(inbox, countries):
+    """Company/title fingerprints of the jobs saved, applied to or passed in the dashboard inbox."""
+    return {k for r in inbox.get('records', {}).values() if r['folder'] != 'inbox'
+            for k in legacy_keys(dict(r['job'], countries=countries))}
+
+
+def retain(cache, cutoff, always=frozenset()):
+    """Drop entries older than cutoff, except those whose company and title are in always."""
+    return {k: v for k, v in cache.items() if (v['at'] if isinstance(v, dict) else v) >= cutoff
+            or (v['group'] if isinstance(v, dict) else k) in always}
 
 
 def policy(cfg):
