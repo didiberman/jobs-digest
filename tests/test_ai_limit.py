@@ -17,7 +17,8 @@ class NoLimitTests(unittest.TestCase):
         self.assertFalse(any('limit' in n for n in notes))
 
     def test_old_stored_limit_is_ignored(self):
-        self.assertNotIn('ai_max_jobs', config.validate({'ai_max_jobs': 150}))
+        cfg = config.validate({'ai_max_jobs': 150, 'max_email_jobs': 100})
+        self.assertFalse({'ai_max_jobs', 'max_email_jobs'} & set(cfg))
 
     def test_busy_provider_is_retried(self):
         answers = [MagicMock(status_code=429), MagicMock(status_code=503), MagicMock(status_code=200)]

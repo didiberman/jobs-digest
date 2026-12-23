@@ -51,7 +51,7 @@ BOARD_NAMES = {'indeed': 'Indeed', 'linkedin': 'LinkedIn', 'dice': 'Dice', 'reed
 # Options that used to be offered but the actor rejects; dropped silently from stored settings.
 RETIRED_BOARDS = {'glassdoor'}
 # Settings that no longer exist (dropped) or were renamed (moved).
-RETIRED_KEYS = {'apify_run_cap_usd', 'apify_monthly_budget_usd', 'ai_run_budget_usd', 'ai_monthly_budget_usd', 'ai_max_jobs'}
+RETIRED_KEYS = {'apify_run_cap_usd', 'apify_monthly_budget_usd', 'ai_run_budget_usd', 'ai_monthly_budget_usd', 'ai_max_jobs', 'max_email_jobs'}
 RENAMED_KEYS = {'exclude_german_required': 'exclude_language_required'}
 EFFORTS = ['none', 'low', 'medium', 'high']
 
@@ -68,7 +68,6 @@ DEFAULTS = {
     'only_with_salary': False,
     'exclude_title_words': ['junior', 'internship', 'werkstudent', 'working student', 'praktikum', 'graduate'],
     'posted_within_days': 14,
-    'max_email_jobs': 30,
     'email_to': '',
     'require_english_ad': True,
     'require_fully_remote': True,
@@ -108,7 +107,6 @@ NUMBERS = {
     'max_jobs_per_board': (int, 5, 200),
     'apify_parallel_runs': (int, 1, 5),
     'posted_within_days': (int, 1, 30),
-    'max_email_jobs': (int, 1, 100),
     'keyword_min_score': (int, 0, 100),
     'prefilter_min_score': (int, 0, 100),
     'ai_min_fit': (int, 0, 10),

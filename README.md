@@ -64,7 +64,7 @@ Email, phone and links are never sent to the AI, and requests only go to provide
 
 | Group | Settings |
 | --- | --- |
-| 🗓️ Schedule and email | every *N* days · posted within *N* days · jobs per email · email title · recipient |
+| 🗓️ Schedule and email | every *N* days · posted within *N* days · email title · recipient |
 | 🔍 Search | keywords · countries · boards per country · ads per board · parallel runs · remote-only · salary-only · titles to skip |
 | 🧮 Keyword pass | title terms · must-mention terms · skill points (`terraform, opentofu = 4`) · points needed |
 | 🚫 Hard filters | English ad · maximum office days per month across all countries (0–3) · no language you don't speak · no required or obtainable clearance · no contract roles |
