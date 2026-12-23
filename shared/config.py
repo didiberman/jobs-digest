@@ -51,7 +51,7 @@ BOARD_NAMES = {'indeed': 'Indeed', 'linkedin': 'LinkedIn', 'dice': 'Dice', 'reed
 # Options that used to be offered but the actor rejects; dropped silently from stored settings.
 RETIRED_BOARDS = {'glassdoor'}
 # Settings that no longer exist (dropped) or were renamed (moved).
-RETIRED_KEYS = {'apify_run_cap_usd', 'apify_monthly_budget_usd', 'ai_run_budget_usd', 'ai_monthly_budget_usd'}
+RETIRED_KEYS = {'apify_run_cap_usd', 'apify_monthly_budget_usd', 'ai_run_budget_usd', 'ai_monthly_budget_usd', 'ai_max_jobs'}
 RENAMED_KEYS = {'exclude_german_required': 'exclude_language_required'}
 EFFORTS = ['none', 'low', 'medium', 'high']
 
@@ -96,7 +96,6 @@ DEFAULTS = {
     'ai_reasoning_effort': 'low',
     'cv_model': 'openai/gpt-6.2-sol',  # writes tailored CVs and cover letters in the dashboard
     'ai_min_fit': 5,
-    'ai_max_jobs': 60,
     'alert_apify_remaining_usd': 1.00,
     'alert_openrouter_remaining_usd': 2.00,
     'candidate_profile': CANDIDATE,
@@ -113,7 +112,6 @@ NUMBERS = {
     'keyword_min_score': (int, 0, 100),
     'prefilter_min_score': (int, 0, 100),
     'ai_min_fit': (int, 0, 10),
-    'ai_max_jobs': (int, 0, 500),
     'alert_apify_remaining_usd': (float, 0.0, 1000.0),
     'alert_openrouter_remaining_usd': (float, 0.0, 1000.0),
 }

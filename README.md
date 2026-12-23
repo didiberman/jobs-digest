@@ -68,7 +68,7 @@ Email, phone and links are never sent to the AI, and requests only go to provide
 | 🔍 Search | keywords · countries · boards per country · ads per board · parallel runs · remote-only · salary-only · titles to skip |
 | 🧮 Keyword pass | title terms · must-mention terms · skill points (`terraform, opentofu = 4`) · points needed |
 | 🚫 Hard filters | English ad · maximum office days per month across all countries (0–3) · no language you don't speak · no required or obtainable clearance · no contract roles |
-| 🤖 AI | on/off · review model and CV writing model (prices shown) · reasoning effort · minimum fit · ads reviewed per run |
+| 🤖 AI | on/off · review model and CV writing model (prices shown) · reasoning effort · minimum fit |
 | 🔔 Alerts | email when Apify or OpenRouter balance drops below $X |
 | 👤 Profile | who you are and what you need; the AI matches every ad against it |
 
