@@ -150,7 +150,6 @@
       <div class="fields">
         {{ num('interval_days', 'Search every N days', 'Checked daily at 09:00.') }}
         {{ num('posted_within_days', 'Posted within (days)') }}
-        {{ num('max_email_jobs', 'Max jobs per email') }}
         <div class="field"><label class="f" for="digest_title">Email title</label><input id="digest_title" type="text" name="digest_title" value="{{ cfg.digest_title }}" maxlength="60" required></div>
         <div class="field"><label class="f" for="email_to">Send to</label><input id="email_to" type="email" name="email_to" value="{{ cfg.email_to }}" placeholder="{{ default_email }}">
           <div class="hint">Empty uses the default address.</div></div>

@@ -532,10 +532,7 @@ def collect(cfg, state, forced, token, or_key, balances, inbox):
     kept, dropped, ai_exhausted = ai_review(candidates, cfg, state, notes, or_key)
     for job, _, _ in dropped:
         rejected[key(job)] = dict(job['_sig'], at=TODAY.isoformat())
-    jobs = sorted(kept, key=rank)[:cfg['max_email_jobs']]
-    if len(kept) > len(jobs):
-        notes.append(f"{len(kept) - len(jobs)} more jobs matched but are over your limit of {cfg['max_email_jobs']} per email. "
-                     'They were ranked lowest and can come back in the next run.')
+    jobs = sorted(kept, key=rank)
     state.update(seen=seen, rejected=rejected, policy=policy)
     digest = {'at': now(), 'forced': forced, 'candidates': len(candidates), 'funnel': funnel,
               'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
