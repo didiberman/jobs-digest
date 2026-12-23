@@ -26,6 +26,7 @@ from google.api_core.exceptions import NotFound, PreconditionFailed
 from google.auth.transport.requests import AuthorizedSession
 from google.cloud import storage
 
+import applications
 import config
 import inbox
 
@@ -54,6 +55,7 @@ if bool(ACCESS_TEAM) != bool(ACCESS_AUD) or (ACCESS_EMAILS and not ACCESS_AUD):
 app = Flask(__name__)
 app.template_filter('safe_url')(config.safe_url)
 app.secret_key = read_secret('/secrets/dashboard-session/value') or secrets.token_urlsafe(32)
+app.config['MAX_CONTENT_LENGTH'] = 6_000_000
 app.config.update(SESSION_COOKIE_NAME='__Host-jobs', SESSION_COOKIE_SECURE=True, SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SAMESITE='Strict', PERMANENT_SESSION_LIFETIME=dt.timedelta(hours=12))
 
@@ -304,7 +306,7 @@ def index():
     return render_template('index.html', cfg=cfg, generation=generation, cfg_error=cfg_error, status=status,
                            digest=digest, entries=entries, position=review.get('position', ''), numbers=config.NUMBERS, countries=config.COUNTRIES, boards=config.BOARDS,
                            board_names=config.BOARD_NAMES, skill_text=config.skill_lines(cfg['skill_points']),
-                           efforts=config.EFFORTS, models=sorted(openrouter_models()), price=model_price(cfg['ai_model']),
+                           efforts=config.EFFORTS, models=sorted(openrouter_models()), price=model_price(cfg['ai_model']), cv_price=model_price(cfg['cv_model']),
                            default_email=os.environ.get('EMAIL_TO', ''), csrf=session['csrf'], user=g.get('email'))
 
 
@@ -333,6 +335,8 @@ def form_to_config(form):
     cfg['skill_points'] = form.get('skill_points', '')
     for name in ('digest_title', 'email_to', 'ai_model', 'ai_reasoning_effort', 'candidate_profile'):
         cfg[name] = form.get(name, '')
+    if form.get('cv_model'):  # missing when the page was opened before this setting existed
+        cfg['cv_model'] = form['cv_model']
     cfg['candidate_profile'] = cfg['candidate_profile'].replace('\r\n', '\n')
     return cfg
 
@@ -353,9 +357,10 @@ def write_config(cfg, generation):
 def save_settings():
     cfg = form_to_config(request.form)
     models = openrouter_models()
-    if models and cfg['ai_model'].strip() not in models:
-        flash(f"Not saved: OpenRouter has no model '{cfg['ai_model']}' that supports structured output.", 'error')
-        return redirect(APP + '#ai')
+    for name in ('ai_model', 'cv_model'):
+        if models and name in cfg and cfg[name].strip() not in models:
+            flash(f"Not saved: OpenRouter has no model '{cfg[name]}' that supports structured output.", 'error')
+            return redirect(APP + '#ai')
     if write_config(cfg, int(request.form.get('generation', '0'))):
         flash('Settings saved. They apply from the next run.', 'ok')
     return redirect(APP)
@@ -406,6 +411,10 @@ def run_now():
         return redirect(APP)
     flash('Run started. It takes about 5-10 minutes; the email and this page update when it finishes.', 'ok')
     return redirect(APP)
+
+
+app.register_blueprint(applications.create(lambda: bucket(), login_required, lambda: read_secret('/secrets/openrouter/key')),
+                       url_prefix=APP + '/applications')
 
 
 if __name__ == '__main__':

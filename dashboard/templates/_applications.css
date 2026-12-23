@@ -1,0 +1,51 @@
+/* CV & applications */
+.app-title{font-size:clamp(22px,3vw,27px);letter-spacing:-.04em;line-height:1.25}
+.linkish{border:0;background:none;box-shadow:none;padding:0;color:var(--accent);font-size:inherit;font-weight:500;display:inline}
+.linkish:hover{text-decoration:underline}
+.doc-file{font-weight:600;overflow-wrap:anywhere}
+.doc-missed{margin-top:10px;color:var(--warn);font-size:13px}.doc-missed ul{margin:6px 0 0;padding-left:18px;color:var(--text)}
+.drop-zone{width:100%;flex-direction:column;gap:2px;padding:26px 16px;border:1.5px dashed var(--line);box-shadow:none;background:var(--surface-2);margin-bottom:8px}
+.drop-zone:hover,.doc.over .drop-zone{border-color:var(--accent)}
+.busy{color:var(--muted);font-size:13px;display:flex;align-items:center;gap:8px}
+.busy::before{content:"";width:14px;height:14px;flex:none;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(1turn)}}
+@media (prefers-reduced-motion:reduce){.busy::before{animation-duration:4s}}
+.app-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line-2)}
+.app-row:first-child{border-top:0}
+.app-row .linkish{font-size:14.5px;font-weight:600;text-align:left}
+.app-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+.paper{padding:clamp(18px,4vw,40px)}
+.paper h2{text-align:center;font-size:22px;margin:0}
+.paper .headline{text-align:center;color:var(--good);margin:2px 0 14px}
+.paper h3{border-top:1px solid var(--good);color:var(--good);padding-top:6px;margin:18px 0 6px;font-size:12px;letter-spacing:.02em}
+.paper .role{margin:12px 0 2px}.paper .role span{color:var(--muted)}
+.pline{display:block;width:100%;text-align:left;border:0;box-shadow:none;background:none;border-radius:6px;padding:4px 8px 4px 20px;font-weight:400;font-size:14px;line-height:1.5;position:relative;overflow-wrap:anywhere}
+.pline::before{content:"";position:absolute;left:7px;top:12px;width:6px;height:6px;border-radius:50%;background:var(--ok)}
+.pline.original::before{background:var(--faint)}.pline.edited::before{background:var(--warn)}
+.pline:hover{background:var(--line-2)}.pline[aria-pressed=true]{background:var(--accent-soft)}
+.pline.off{text-decoration:line-through;opacity:.5}
+.pline.fixed::before{background:none}
+.paper .para{margin:12px 0}
+.unused summary{font-size:12.5px;color:var(--muted);font-weight:500}.unused{margin:4px 0 0 8px}
+.unused div{display:flex;gap:8px;align-items:flex-start;font-size:13px;color:var(--muted);padding:4px 0}
+.unused button{padding:2px 8px;font-size:12px}
+.proof{position:sticky;top:124px;max-height:calc(100dvh - 140px);overflow:auto}
+.proof h3{margin:14px 0 4px;font-size:11.5px}
+.proof blockquote{margin:0 0 8px;padding:6px 10px;border-left:3px solid var(--ok);background:var(--ok-soft);border-radius:0 6px 6px 0;font-size:13px;overflow-wrap:anywhere}
+.proof blockquote.ad{border-color:var(--good);background:var(--good-soft)}
+.proof textarea{font:14px/1.5 inherit;font-family:inherit;min-height:120px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}
+.legend i{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px}
+.needs{display:grid;gap:0}
+.need{display:grid;grid-template-columns:20px 1fr;gap:8px;padding:8px 0;border-top:1px solid var(--line-2);font-size:14px}
+.need:first-child{border-top:0}
+.need .yes{color:var(--ok)}.need .no{color:var(--warn)}
+@media(max-width:900px){.app-grid{grid-template-columns:1fr}.proof{position:static;max-height:none;order:-1}}
+.cols>.card+.card,.app-grid>.card+.card{margin-top:0}
+.callout.tip{background:var(--accent-soft);color:var(--text)}
+/* On the job ad */
+#tailor-bar{padding:12px 20px;border-top:1px solid var(--line);background:var(--surface-2);font-size:13.5px}
+#tailor-bar .btn,#tailor-bar button:not(.linkish){padding:6px 11px;font-size:13px}
+#tailor-bar textarea{min-height:90px;margin:8px 0}
+#tailor-bar .err{color:var(--err)}
+@media(max-width:760px){ #tailor-bar{order:-1;padding:10px;border-top:none;border-bottom:1px solid var(--line)}}

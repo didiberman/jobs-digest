@@ -94,6 +94,7 @@ DEFAULTS = {
     'ai_enabled': True,
     'ai_model': 'mistralai/mistral-5-flash',
     'ai_reasoning_effort': 'low',
+    'cv_model': 'openai/gpt-6.2-sol',  # writes tailored CVs and cover letters in the dashboard
     'ai_min_fit': 5,
     'ai_max_jobs': 60,
     'alert_apify_remaining_usd': 1.00,
@@ -234,10 +235,10 @@ def validate(raw):
     if not 1 <= len(title) <= 60:
         raise ConfigError('digest title must be 1-60 characters')
     cfg['digest_title'] = title
-    model = str(cfg['ai_model']).strip()
-    if not re.fullmatch(r'~?[a-z0-9._-]+/[A-Za-z0-9._:-]+', model):
-        raise ConfigError('ai_model must look like provider/model')
-    cfg['ai_model'] = model
+    for name in ('ai_model', 'cv_model'):
+        cfg[name] = str(cfg[name]).strip()
+        if not re.fullmatch(r'~?[a-z0-9._-]+/[A-Za-z0-9._:-]+', cfg[name]):
+            raise ConfigError(f'{name} must look like provider/model')
     if cfg['ai_reasoning_effort'] not in EFFORTS:
         raise ConfigError(f'ai_reasoning_effort must be one of {", ".join(EFFORTS)}')
     profile = str(cfg['candidate_profile']).strip()

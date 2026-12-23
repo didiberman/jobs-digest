@@ -15,6 +15,7 @@
       $('#job-next').disabled = !row || i === visible.length - 1;
       rows.forEach(el => el.setAttribute('aria-current', el === row ? 'true' : 'false'));
       actions.hidden = !row;
+      document.dispatchEvent(new CustomEvent('job-shown', {detail: row ? row.dataset.id : ''}));
       if (!row) {
         const empty = document.createElement('div');
         empty.className = 'empty';

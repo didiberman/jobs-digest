@@ -1,0 +1,59 @@
+<section id="tab-applications" role="tabpanel" aria-label="CV and applications" class="stack" hidden>
+  <div>
+    <h1 class="app-title">CV &amp; applications</h1>
+    <span class="hint">Add your CV and an example letter here. Then press Tailor CV on any job in your Inbox. Every line is traced back to your CV and checked before you get the PDF.</span>
+  </div>
+  <div id="app-notice" class="toast error" role="status" hidden></div>
+
+  <div id="app-home" class="stack">
+    <div class="cols">
+      {% for kind, label, note in (('cv', 'Your CV', 'The only source of facts about you.'), ('letter', 'Example cover letter', 'Optional. New letters follow its tone.')) %}
+      <div class="card doc" data-doc="{{ kind }}">
+        <div class="card-head"><h2>{{ label }}</h2><span class="muted">{{ note }}</span></div>
+        <div data-has hidden>
+          <div class="doc-file"></div>
+          <div class="hint doc-info"></div>
+          <details class="doc-missed" hidden><summary></summary><ul></ul></details>
+          <div class="row" style="margin-top:12px">
+            <button type="button" data-pick>Replace</button>
+            <button type="button" class="ghost" data-text>See or correct the text</button>
+            <button type="button" class="ghost danger" data-forget>Delete</button>
+          </div>
+        </div>
+        <div data-none hidden>
+          <button type="button" class="drop-zone" data-pick><b>Choose a file</b><span class="hint">or drop it here. PDF, Word or text, up to 5 MB</span></button>
+          <button type="button" class="ghost" data-text>Paste the text instead</button>
+        </div>
+        <form data-paste hidden>
+          <label class="f" for="paste-{{ kind }}">Text</label>
+          <textarea id="paste-{{ kind }}" name="text" rows="14"></textarea>
+          <div class="row" style="margin-top:8px"><button class="primary" type="submit">Save</button><button type="button" class="ghost" data-cancel>Cancel</button></div>
+        </form>
+        <div class="busy" data-busy role="status" hidden></div>
+        <input type="file" accept=".pdf,.docx,.txt,.md" hidden>
+      </div>
+      {% endfor %}
+    </div>
+
+    <p class="callout tip" id="app-tip" hidden>Ready. Open any job in your <a href="#leads">Inbox</a> and press <b>Tailor CV</b>.</p>
+
+    <div class="card" id="app-list-card" hidden><div class="card-head"><h2>Tailored so far</h2></div><div id="app-list"></div></div>
+
+    <details class="card"><summary>Found a job somewhere else? Paste its ad</summary>
+      <form id="app-new" style="margin-top:14px">
+        <div class="fields">
+          <div class="field"><label class="f" for="app-role">Job title</label><input type="text" id="app-role" name="title" maxlength="200" required></div>
+          <div class="field"><label class="f" for="app-company">Company</label><input type="text" id="app-company" name="company" maxlength="200"></div>
+        </div>
+        <div class="field" style="margin-top:12px"><label class="f" for="app-ad">Job ad</label>
+          <textarea id="app-ad" name="ad" rows="9" placeholder="Paste the whole ad" required></textarea></div>
+        <div class="row" style="margin-top:14px"><button class="primary" type="submit" id="app-go">Tailor CV and letter</button>
+          <span class="busy" id="app-progress" role="status" hidden></span></div>
+      </form>
+    </details>
+    <p class="hint">Your CV is stored in your own private storage and sent to the AI through OpenRouter, only to providers that don't keep or train on it.
+      Your email, phone and links are left out. <button type="button" class="linkish" id="app-forget">Delete everything in this section</button></p>
+  </div>
+
+  <div id="app-detail" class="stack" hidden></div>
+</section>
