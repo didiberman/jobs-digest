@@ -238,7 +238,6 @@
           <select id="ai_reasoning_effort" name="ai_reasoning_effort">{% for e in efforts %}<option value="{{ e }}" {% if e == cfg.ai_reasoning_effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
           <div class="hint">Higher is slower and costs more.</div></div>
         {{ num('ai_min_fit', 'Minimum fit score', 'Below this, the AI drops the ad.') }}
-        {{ num('ai_max_jobs', 'Max ads reviewed per run') }}
       </div>
     </div>
 

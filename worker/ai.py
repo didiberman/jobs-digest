@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
@@ -151,10 +152,14 @@ class Reviewer:
         return verdict
 
     def _post(self, body):
-        return requests.post(URL, json=body, timeout=self.timeout, headers={
-            'Authorization': f'Bearer {self.api_key}', 'X-Title': 'jobs-digest'})
+        for wait in (3, 10, 0):
+            response = requests.post(URL, json=body, timeout=self.timeout, headers={
+                'Authorization': f'Bearer {self.api_key}', 'X-Title': 'jobs-digest'})
+            if response.status_code not in (429, 502, 503) or not wait:
+                return response
+            time.sleep(wait)  # busy provider: many ads are reviewed at once
 
-    def review_all(self, items, workers=6):
+    def review_all(self, items, workers=24):
         """items: list of (job, description, countries). Returns verdict or Exception per item."""
         def one(item):
             try:

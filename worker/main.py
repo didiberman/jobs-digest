@@ -318,12 +318,11 @@ def ai_review(candidates, cfg, state, notes, api_key):
         usage['incomplete'] = bool(candidates)
         notes.append('OpenRouter key is not available; ranked by keyword rules only.')
         return keyword_only, [], False
-    queue, rest = candidates[:cfg['ai_max_jobs']], candidates[cfg['ai_max_jobs']:]
     reviewer = ai.Reviewer(api_key, cfg['ai_model'], cfg['candidate_profile'], cfg['ai_reasoning_effort'])
-    results = reviewer.review_all([(j, j['description'], j['countries']) for j in queue])
+    results = reviewer.review_all([(j, j['description'], j['countries']) for j in candidates])
     usage['spent'] = round(usage['spent'] + reviewer.spent, 4)
     kept, dropped, failed = [], [], 0
-    for job, verdict in zip(queue, results):
+    for job, verdict in zip(candidates, results):
         if isinstance(verdict, Exception):
             failed += 1
             if job['score'] >= cfg['keyword_min_score']:
@@ -339,13 +338,10 @@ def ai_review(candidates, cfg, state, notes, api_key):
             dropped.append((job, reason, verdict['fit_score']))
             continue
         kept.append(dict(job, ai=verdict, flags=ai.flags(verdict)))
-    kept += [dict(j, flags=j['flags'] + ['Not AI-checked']) for j in rest if j['score'] >= cfg['keyword_min_score']]
-    usage['incomplete'] = bool(rest or failed)
-    if rest:
-        notes.append(f"{len(rest)} more ads were over the {cfg['ai_max_jobs']}-ad AI limit and used keyword rules only.")
+    usage['incomplete'] = bool(failed)
     if reviewer.exhausted:
         notes.append('OpenRouter credits ran out during this run; the remaining ads used keyword rules only.')
-    notes.append(f"AI review ({cfg['ai_model']}): {len(queue) - failed} checked, {len(dropped)} dropped, "
+    notes.append(f"AI review ({cfg['ai_model']}): {len(candidates) - failed} checked, {len(dropped)} dropped, "
                  f'{failed} not checked; cost ${reviewer.spent:.3f} (this month ${usage["spent"]:.2f}).')
     LOG.info('AI calls=%s spent=%.4f', reviewer.calls, reviewer.spent)
     return kept, dropped, reviewer.exhausted
@@ -537,6 +533,9 @@ def collect(cfg, state, forced, token, or_key, balances, inbox):
     for job, _, _ in dropped:
         rejected[key(job)] = dict(job['_sig'], at=TODAY.isoformat())
     jobs = sorted(kept, key=rank)[:cfg['max_email_jobs']]
+    if len(kept) > len(jobs):
+        notes.append(f"{len(kept) - len(jobs)} more jobs matched but are over your limit of {cfg['max_email_jobs']} per email. "
+                     'They were ranked lowest and can come back in the next run.')
     state.update(seen=seen, rejected=rejected, policy=policy)
     digest = {'at': now(), 'forced': forced, 'candidates': len(candidates), 'funnel': funnel,
               'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
