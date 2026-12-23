@@ -18,7 +18,7 @@ import config
 
 LOG = logging.getLogger('digest.ai')
 URL = 'https://openrouter.ai/api/v1/chat/completions'
-DESCRIPTION_CHARS = 9000
+DESCRIPTION_CHARS = 20_000  # as much as the digest keeps; remote and visa rules are often at the end
 
 
 def system_prompt(profile):

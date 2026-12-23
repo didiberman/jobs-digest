@@ -35,6 +35,11 @@ def snapshot(job):
     return item
 
 
+def listed(digest):
+    """The latest digest's jobs, then unsorted ones from earlier digests that the worker carried over."""
+    return digest.get('jobs', []) + digest.get('earlier', [])
+
+
 def full_ad(text):
     """The ad text, or '' if a board only gave a teaser (Reed sometimes sends 150 characters and "...")."""
     text = (text or '').strip()
@@ -47,7 +52,7 @@ def find(bucket, key):
         digest = json.loads(bucket.blob('digest.json').download_as_text())
     except NotFound:
         digest = {}
-    job = next((j for j in digest.get('jobs', []) if job_id(j) == key), None)
+    job = next((j for j in listed(digest) if job_id(j) == key), None)
     if job:
         return dict(snapshot(job), ad=full_ad(job.get('description')))
     try:
@@ -89,9 +94,9 @@ def present(job):
 
 
 def entries(digest, state):
-    current = {job_id(j): snapshot(j) for j in digest.get('jobs', [])}
+    current = {job_id(j): snapshot(j) for j in listed(digest)}
     records = state.get('records', {})
-    with_ad = {job_id(j) for j in digest.get('jobs', []) if full_ad(j.get('description'))} | {k for k, r in records.items() if r.get('ad')}
+    with_ad = {job_id(j) for j in listed(digest) if full_ad(j.get('description'))} | {k for k, r in records.items() if r.get('ad')}
     for key, record in records.items():
         current.setdefault(key, record['job'])
     return [dict(present(job), id=key, folder=records.get(key, {}).get('folder', 'inbox'), has_ad=key in with_ad)
@@ -119,7 +124,7 @@ def update(bucket, form):
             job = previous.get('job')
             if not job:
                 digest = json.loads(bucket.blob('digest.json').download_as_text())
-                job = next((snapshot(j) for j in digest.get('jobs', []) if job_id(j) == key), None)
+                job = next((snapshot(j) for j in listed(digest) if job_id(j) == key), None)
             if not job:
                 raise Conflict
             if target == 'position':
