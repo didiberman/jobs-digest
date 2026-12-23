@@ -51,6 +51,15 @@ A run goes through four steps, each narrowing the ads down further:
 
 Use **Save**, **Mark applied**, **Irrelevant** and **Restore** to move a job. **Undo** reverses changes made during the current page session. J/K move through jobs, S saves and X marks a job irrelevant. The personal dashboard shares decisions and reading position across signed-in devices. A separate `inbox.json` object retains snapshots of jobs you moved across digest replacements. The worker reads these decisions so that a job you sorted never comes back, even if it is listed again on another board; **Restore** lifts that. They don't send applications or train the model. Existing installations must apply the [Terraform inbox permission](infra/iam.tf) before deploying the dashboard.
 
+**CV & applications** holds your CV and, if you like, an example cover letter (PDF, Word or text). Then press **Tailor CV** on any job in the inbox. About 30 seconds later the same job offers a tailored CV, a cover letter, or both as one PDF. You can also paste an ad you found elsewhere. What makes the result trustworthy:
+
+- **Facts only come from your CV.** It is split into numbered facts, each compared word for word with your file. Employers, job titles, dates, skills, education and certificates are copied by code; the AI may only choose, order and reword your bullets, summary and projects.
+- **Every line names its sources, and is checked twice.** Code refuses numbers and product names that are not in the cited facts, and facts borrowed from another job. Then a second model from a different company, which sees only the line and its sources, looks for claims that go further than the evidence.
+- **Failures don't get through.** A refused line is rewritten once and checked again. If it still fails, your own wording is used, or the line is left out. No PDF exists before the check has finished.
+- **You can see the proof.** Select any line to see the CV text and the ad quote behind it, edit it (then it is marked as yours, not as checked), or go back to your own wording. **Match** lists what the ad asks for and where your CV shows no clear evidence.
+
+Email, phone and links are never sent to the AI, and requests only go to providers that don't store or train on them. Existing installations must apply the [Terraform permissions](infra/iam.tf) for `applications/` and the OpenRouter key before deploying. Jobs found before this feature have no stored ad text, so the page asks you to paste it.
+
 **Runs** shows the next run, both account balances from worker snapshots refreshed on daily triggers and searches while active (OpenRouter also shows what your key spent today and this month, including other projects that share it), and the last run's numbers (ads scanned, passed, dropped, emailed) with a chart of which rule dropped how many. **Settings** holds every lever, with a searchable country picker, per-country board toggles, and a save bar that appears only when something changed. **Run now** and **Pause** are always at the top. Everything below applies from the next run:
 
 | Group | Settings |
@@ -59,7 +68,7 @@ Use **Save**, **Mark applied**, **Irrelevant** and **Restore** to move a job. **
 | 🔍 Search | keywords · countries · boards per country · ads per board · parallel runs · remote-only · salary-only · titles to skip |
 | 🧮 Keyword pass | title terms · must-mention terms · skill points (`terraform, opentofu = 4`) · points needed |
 | 🚫 Hard filters | English ad · maximum office days per month across all countries (0–3) · no language you don't speak · no required or obtainable clearance · no contract roles |
-| 🤖 AI | on/off · model (price shown) · reasoning effort · minimum fit · ads reviewed per run |
+| 🤖 AI | on/off · review model and CV writing model (prices shown) · reasoning effort · minimum fit · ads reviewed per run |
 | 🔔 Alerts | email when Apify or OpenRouter balance drops below $X |
 | 👤 Profile | who you are and what you need; the AI matches every ad against it |
 
@@ -73,6 +82,7 @@ There are **no spend caps**: a run spends what it needs, limited only by each ac
 | --- | --- |
 | Apify scraping | about $0.0006 per ad scraped (≈ $0.60 for 1,000 ads) |
 | AI review | about $0.0004 per ad reviewed with the default model (≈ 3 cents for 60 ads); larger models cost 10–20× more |
+| Tailored CV and letter | about $0.03–0.04 per job with the default writing model |
 | Google Cloud | Cloud Run, Scheduler, Storage, Secret Manager, Cloud Build: cents per month, mostly within free tiers |
 
 Scraped ads ≈ *ads per board* × *keywords* × *boards* × *countries* (remote boards count once, not per country); that's the setting that moves the bill most. Apify's free plan includes $5 of usage a month.
@@ -87,6 +97,8 @@ Any OpenRouter model with structured output works; pick it in the dashboard. We 
 | **`mistralai/mistral-5-flash`** (default) | **$0.025** | 57 of 60 | differences were borderline 4–5/10 fits only |
 | `google/gemini-2.5-flash-lite` | $0.032 | 49 of 60 | called several clearly remote jobs "not remote" |
 | `google/gemini-3.1-flash-lite` | $0.085 | 50 of 60 | same problem, and dearer |
+
+For writing CVs and letters we compared eight models on one real CV and two ads. The default, `openai/gpt-6.2-sol` ($0.03–0.04 per application), wrote the most natural letters. `anthropic/claude-sonnet-5.6` was close at twice the price, `openai/gpt-6.1-terra` ($0.02) was wordier, and models under one cent mostly repeated the CV. For checking, `mistralai/mistral-5-flash` caught all 15 planted false claims among 30 lines without refusing an honest one, in two runs. That is a small test, so still read what you send.
 
 Low reasoning effort was as good as medium for the default model. If you change the model, compare a run's *Dropped by AI* list on the dashboard with the previous one before trusting it.
 
@@ -233,7 +245,10 @@ worker/            the search: scrape → keyword pass → AI review → email  
   main.py            run flow, Apify client, keyword pass, alerts
   ai.py              OpenRouter prompt, answer schema, keep/drop rules
   digest_email.py    the HTML and plain-text email
-dashboard/         the settings site                                       (Cloud Run service)
+dashboard/         inbox, CV & applications, settings                      (Cloud Run service)
+  applications.py    routes and storage for CVs and applications
+  cv_tailor.py       CV facts, writing prompts, and the two checks
+  cv_pdf.py          the PDF layout
 shared/config.py   every setting: defaults, limits, supported countries and boards
 infra/             Terraform foundation, access policies and schedule
 scripts/           one-time setup for Google Cloud + GitHub, and Cloudflare

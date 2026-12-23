@@ -109,6 +109,23 @@ resource "google_secret_manager_secret_iam_member" "access" {
   member    = local.member[each.value]
 }
 
+# CV & applications: the dashboard writes tailored CVs with the same OpenRouter key.
+resource "google_secret_manager_secret_iam_member" "dashboard_openrouter" {
+  secret_id = var.openrouter_secret
+  role      = "roles/secretmanager.secretAccessor"
+  member    = local.member.dashboard
+}
+
+resource "google_storage_bucket_iam_member" "applications" {
+  bucket = google_storage_bucket.app["state"].name
+  role   = "roles/storage.objectUser"
+  member = local.member.dashboard
+  condition {
+    title      = "digest-dashboard-applications"
+    expression = "resource.name.startsWith('projects/_/buckets/${var.buckets.state}/objects/applications/')"
+  }
+}
+
 # A separate grant keeps the dashboard's config access unchanged during rollout.
 resource "google_storage_bucket_iam_member" "inbox" {
   bucket = google_storage_bucket.app["state"].name

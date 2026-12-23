@@ -26,7 +26,7 @@ openrouter_secret = "${OPENROUTER_SECRET:-jobs-digest-openrouter}"
 VARS
 ```
 
-**Existing installations** must set `adopt_existing = true` in the variable file before the first plan. Verify that bucket names and project match the running app. Check the import plan for replacements or deletes and stop if any appear. Imports can stay in configuration. IAM members are additive. After a successful deployment with the new permissions, remove legacy unconditional dashboard access to the state bucket, its Apify and OpenRouter Secret Accessor grants, the deployer's Service Account User grant on the scheduler and the old project-wide Run Admin, Scheduler Admin, Cloud Build Editor and Service Usage Consumer grants for the deployer. Do not remove the conditional bindings.
+**Existing installations** must set `adopt_existing = true` in the variable file before the first plan. Verify that bucket names and project match the running app. Check the import plan for replacements or deletes and stop if any appear. Imports can stay in configuration. IAM members are additive. After a successful deployment with the new permissions, remove legacy unconditional dashboard access to the state bucket, its Apify Secret Accessor grant, the deployer's Service Account User grant on the scheduler and the old project-wide Run Admin, Scheduler Admin, Cloud Build Editor and Service Usage Consumer grants for the deployer. Do not remove the conditional bindings.
 
 **New installations only** should start with `runtime_ready = false` in the variable file. Review and apply the foundation plan below. Bootstrap the two private Cloud Run targets once with your operator identity. Use the same region and project as Terraform.
 

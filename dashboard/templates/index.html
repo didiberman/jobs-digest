@@ -39,6 +39,7 @@
   </div>
   <nav class="tabs" role="tablist">
     <button class="tab" role="tab" data-tab="leads" aria-selected="true">Inbox<span class="count" id="inbox-count">{{ entries|selectattr('folder','equalto','inbox')|list|length }}</span></button>
+    <button class="tab" role="tab" data-tab="applications">CV &amp; applications</button>
     <button class="tab" role="tab" data-tab="overview">Runs</button>
     <button class="tab" role="tab" data-tab="settings">Settings</button>
   </nav>
@@ -59,6 +60,7 @@
   {% if status.last_skip %}<div class="callout">Last skipped {{ status.last_skip.at }}: {{ status.last_skip.reason }}</div>{% endif %}
 
 {% include '_inbox.html' %}
+{% include '_applications.html' %}
 
 <section id="tab-overview" role="tabpanel" class="stack" hidden>
   <div class="kpis">
@@ -229,6 +231,9 @@
           <input id="ai_model" type="text" name="ai_model" value="{{ cfg.ai_model }}" list="models" spellcheck="false" required>
           <datalist id="models">{% for m in models %}<option value="{{ m }}">{% endfor %}</datalist>
           <div class="hint">{{ price or 'Price unknown.' }} Only models with structured output.</div></div>
+        <div class="field"><label class="f" for="cv_model">CV writing model</label>
+          <input id="cv_model" type="text" name="cv_model" value="{{ cfg.cv_model }}" list="models" spellcheck="false" required>
+          <div class="hint">{{ cv_price or 'Price unknown.' }} Writes your tailored CV and letter.</div></div>
         <div class="field"><label class="f" for="ai_reasoning_effort">Reasoning effort</label>
           <select id="ai_reasoning_effort" name="ai_reasoning_effort">{% for e in efforts %}<option value="{{ e }}" {% if e == cfg.ai_reasoning_effort %}selected{% endif %}>{{ e }}</option>{% endfor %}</select>
           <div class="hint">Higher is slower and costs more.</div></div>
@@ -275,12 +280,12 @@
   var tabs = $$('[data-tab]');
   function show(name, scrollTo) {
     tabs.forEach(function (t) { t.setAttribute('aria-selected', t.dataset.tab === name); });
-    ['overview', 'leads', 'settings'].forEach(function (n) { $('#tab-' + n).hidden = n !== name; });
+    ['overview', 'leads', 'applications', 'settings'].forEach(function (n) { $('#tab-' + n).hidden = n !== name; });
     if (scrollTo) { var el = document.getElementById(scrollTo); if (el) el.scrollIntoView(); } else window.scrollTo(0, 0);
   }
   function route() {
     var h = location.hash.slice(1);
-    if (h === 'leads' || h === 'overview') show(h);
+    if (h === 'leads' || h === 'overview' || h === 'applications') show(h);
     else if (h === 'settings') show('settings');
     else if (h && document.getElementById(h) && $('#tab-settings').contains(document.getElementById(h))) show('settings', h);
     else show('leads');
@@ -302,6 +307,8 @@
   });
 
   {% include '_inbox.js' %}
+
+  {% include '_applications.js' %}
 
   /* ---- settings sub-nav highlight ---- */
   var links = $$('.subnav a');

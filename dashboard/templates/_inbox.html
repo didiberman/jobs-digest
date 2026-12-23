@@ -23,7 +23,7 @@
       <div class="queue-search"><input type="search" id="job-query" aria-label="Search this folder" placeholder="Search role, company, location or skill"></div>
       <div id="job-list" role="group" aria-label="Jobs">
         {% for j in entries %}
-        <button class="job-row" data-id="{{ j.id }}" data-status="{{ j.folder }}" data-verify="{{ '1' if j.verify else '0' }}"
+        <button class="job-row" data-id="{{ j.id }}" data-ad="{{ '1' if j.has_ad else '0' }}" data-status="{{ j.folder }}" data-verify="{{ '1' if j.verify else '0' }}"
           data-search="{{ [j.title, j.company, j.location, j.board, (j.reasons or [])|join(' '), j.ai.summary or '']|join(' ')|lower }}">
           <span class="company-line"><span>{{ j.company }}</span><span class="job-date" data-when="{{ j.date or '' }}">{{ j.date or '' }}</span></span>
           <strong>{{ j.title }}</strong>
@@ -34,11 +34,13 @@
     </div>
     <div class="reader">
       <div id="job-content" aria-live="polite"></div>
+      <div id="tailor-bar" role="status" hidden></div>
       <div id="job-actions" class="row" hidden>
         <button data-move="saved" title="Save (S)">Save</button>
         <button data-move="applied">Mark applied</button>
         <button data-move="passed" title="Irrelevant: never show this job again (X)">Irrelevant</button>
         <button data-move="inbox">Restore</button>
+        <button id="tailor-job" type="button" title="Write a CV and cover letter for this job, about 30 seconds and $0.03">Tailor CV</button>
         <a id="open-ad" class="btn" target="_blank" rel="noopener noreferrer">Open ad ↗</a>
       </div>
     </div>

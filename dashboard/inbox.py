@@ -35,6 +35,22 @@ def snapshot(job):
     return item
 
 
+def find(bucket, key):
+    """The job with this id, with the full ad text ('' if it was found before ads were kept)."""
+    try:
+        digest = json.loads(bucket.blob('digest.json').download_as_text())
+    except NotFound:
+        digest = {}
+    job = next((j for j in digest.get('jobs', []) if job_id(j) == key), None)
+    if job:
+        return dict(snapshot(job), ad=job.get('description') or '')
+    try:
+        record = json.loads(bucket.blob(FILE).download_as_text()).get('records', {}).get(key)
+    except NotFound:
+        record = None
+    return dict(record['job'], ad=record.get('ad') or '') if record else None
+
+
 def present(job):
     ai = job['ai']
     evidence = ai.get('evidence') or {}
@@ -69,9 +85,10 @@ def present(job):
 def entries(digest, state):
     current = {job_id(j): snapshot(j) for j in digest.get('jobs', [])}
     records = state.get('records', {})
+    with_ad = {job_id(j) for j in digest.get('jobs', []) if j.get('description')} | {k for k, r in records.items() if r.get('ad')}
     for key, record in records.items():
         current.setdefault(key, record['job'])
-    return [dict(present(job), id=key, folder=records.get(key, {}).get('folder', 'inbox'))
+    return [dict(present(job), id=key, folder=records.get(key, {}).get('folder', 'inbox'), has_ad=key in with_ad)
             for key, job in current.items()]
 
 
@@ -103,6 +120,11 @@ def update(bucket, form):
                 state['position'] = key
             else:
                 records[key] = {'folder': target, 'job': job}
+                if target in ('saved', 'applied'):
+                    # The ad text goes when the next digest arrives, so keep it for jobs that may need a CV.
+                    ad = previous.get('ad') or (find(bucket, key) or {}).get('ad')
+                    if ad:
+                        records[key]['ad'] = ad
                 state['position'] = ''
             blob.upload_from_string(json.dumps(state, ensure_ascii=False), content_type='application/json',
                                     if_generation_match=generation)
