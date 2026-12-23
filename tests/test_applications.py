@@ -292,16 +292,22 @@ class RouteTests(unittest.TestCase):
         key = inbox.job_id(self.job)
         inbox.update(self.bucket, {'id': key, 'folder': 'saved', 'previous': 'inbox'})
         self.put('digest.json', {'jobs': []})
-        self.assertEqual(inbox.find(self.bucket, key)['ad'], AD)
+        self.assertEqual(inbox.find(self.bucket, key)['ad'], AD.strip())
         state = json.loads(self.bucket.data['inbox.json'][0])
         self.assertTrue(inbox.entries({}, state)[0]['has_ad'])
         self.assertNotIn('description', inbox.entries({}, state)[0])
 
 
 class WorkerTests(unittest.TestCase):
+    def test_teasers_do_not_count_as_ads(self):
+        self.assertEqual(inbox.full_ad('We are hiring a platform engineer who ' * 3 + '...'), '')
+        self.assertEqual(inbox.full_ad('word ' * 150 + '...'), '')
+        self.assertEqual(inbox.full_ad(None), '')
+        self.assertEqual(inbox.full_ad(AD), AD.strip())
+
     def test_digest_keeps_the_ad_text(self):
         import main
-        self.assertEqual(main.public({'title': 'x', 'description': 'y' * 20_000})['description'], 'y' * 12_000)
+        self.assertEqual(main.public({'title': 'x', 'description': 'y' * 30_000})['description'], 'y' * 20_000)
 
     def test_cv_model_setting(self):
         self.assertEqual(config.validate({})['cv_model'], 'openai/gpt-6.2-sol')

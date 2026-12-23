@@ -437,7 +437,7 @@ def due(state, cfg, forced):
 def public(job):
     # The ad text lets the dashboard tailor a CV to the job later.
     return {k: job.get(k) for k in ('title', 'company', 'location', 'url', 'date', 'country', 'countries', 'score', 'reasons', 'flags', 'ai',
-                                    'salary', 'workplace', 'job_type', 'board', 'also_on')} | {'description': (job.get('description') or '')[:12_000]}
+                                    'salary', 'workplace', 'job_type', 'board', 'also_on')} | {'description': (job.get('description') or '')[:20_000]}
 
 
 def now():
