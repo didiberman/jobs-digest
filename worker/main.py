@@ -29,6 +29,7 @@ API = 'https://api.apify.com/v2'
 ACTOR = 'centorprat~multi-job-board-scraper'
 TODAY = dt.datetime.now(dt.timezone.utc).date()
 APIFY_TIMEOUT = 900  # seconds per country run; a run that overruns keeps what it collected
+KEEP_UNSORTED_DAYS = 14
 ITEM_FIELDS = 'title,company,location,workplace,jobType,salary,postedAt,description,url,board,alsoOn,seniorityClass,applyUrl,applicationUrl,requisitionId,jobRequisitionId'
 DASHBOARD = os.environ.get('DASHBOARD_URL', '')
 # Places outside the actor's country list that remote boards use as ad locations.
@@ -535,7 +536,7 @@ def collect(cfg, state, forced, token, or_key, balances, inbox):
     jobs = sorted(kept, key=rank)
     state.update(seen=seen, rejected=rejected, policy=policy)
     digest = {'at': now(), 'forced': forced, 'candidates': len(candidates), 'funnel': funnel,
-              'jobs': [public(j) for j in jobs], 'notes': notes, 'errors': errors,
+              'jobs': [dict(public(j), found=TODAY.isoformat()) for j in jobs], 'notes': notes, 'errors': errors,
               'dropped': [{'title': j['title'], 'company': j['company'], 'url': j['url'],
                            'country': '/'.join(j['countries']), 'reason': reason, 'fit': fit,
                            'evidence': j.get('drop_evidence', {})} for j, reason, fit in dropped]}
@@ -543,6 +544,23 @@ def collect(cfg, state, forced, token, or_key, balances, inbox):
             'to': cfg['email_to'] or os.environ['EMAIL_TO'],
             'identities': {key(j): j['_sig'] for j in jobs},
             'partial': bool(errors or partial or ai_exhausted or state['ai']['incomplete'])}, ai_exhausted
+
+
+def unsorted_jobs(bucket, digest):
+    """Jobs from earlier digests that were not sorted in the inbox yet, so a new run does not sweep them away.
+    Each stays for KEEP_UNSORTED_DAYS after it was found."""
+    try:
+        old = json.loads(bucket.blob('digest.json').download_as_text())
+    except (NotFound, ValueError):
+        return []
+    skip = {j['url'] for j in digest['jobs']} | {r['job'].get('url') for r in read_inbox(bucket).get('records', {}).values() if r['folder'] != 'inbox'}
+    oldest, out = (TODAY - dt.timedelta(days=KEEP_UNSORTED_DAYS)).isoformat(), []
+    for job in old.get('jobs', []) + old.get('earlier', []):
+        found = job.get('found') or (old.get('at') or '')[:10]
+        if found >= oldest and job.get('url') not in skip:
+            skip.add(job.get('url'))
+            out.append(dict(job, found=found))
+    return out
 
 
 def deliver(bucket, state, save, password):
@@ -557,6 +575,7 @@ def deliver(bucket, state, save, password):
             state['seen'][k] = dict(sig, at=TODAY.isoformat())
         state.update(last_sent=TODAY.isoformat(), last_success_at=pending['sent_at'])
         save()  # A retry after this checkpoint only has to publish the dashboard.
+    d['earlier'] = unsorted_jobs(bucket, d)
     bucket.blob('digest.json').upload_from_string(json.dumps(d), content_type='application/json')
     state['status'] = 'partial' if pending['partial'] else 'successful'
     state.pop('outbox')

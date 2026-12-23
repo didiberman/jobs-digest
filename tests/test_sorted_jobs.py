@@ -89,3 +89,28 @@ class SortedJobsTests(unittest.TestCase):
         self.move('inbox', 'passed')
         other = dict(ad(title='DevOps Engineer'), url='https://example.com/job/2')
         self.assertEqual(self.run_on(first + dt.timedelta(120), ad(), other), ['DevOps Engineer'])
+
+    def folders(self):
+        entries = inbox.entries(json.loads(self.bucket.files['digest.json']), json.loads(self.bucket.files.get(inbox.FILE, '{}')))
+        return {e['title']: (e['folder'], e['has_ad']) for e in entries}
+
+    def test_unsorted_jobs_stay_for_14_days(self):
+        day = lambda n: dt.date(2026, 1, 1) + dt.timedelta(n)
+        extra = lambda title, n: dict(ad(title=title), url=f'https://example.com/job/{n}', description=ad()['description'] * 5)
+        self.run_on(day(0), extra('Platform Engineer', 1), extra('Cloud Engineer', 2))
+        # A new run emails only the new job, and the inbox still has the old ones with their full ads.
+        self.assertEqual(self.run_on(day(3), extra('DevOps Engineer', 3)), ['DevOps Engineer'])
+        self.assertEqual(self.folders(), {t: ('inbox', True) for t in ('DevOps Engineer', 'Platform Engineer', 'Cloud Engineer')})
+        # A carried-over job can still be sorted, and then leaves the list of unsorted jobs.
+        old = next(j for j in json.loads(self.bucket.files['digest.json'])['earlier'] if j['title'] == 'Cloud Engineer')
+        inbox.update(self.bucket, {'id': inbox.job_id(old), 'previous': 'inbox', 'folder': 'saved'})
+        self.assertTrue(inbox.find(self.bucket, inbox.job_id(old))['ad'])
+        self.run_on(day(14))
+        self.assertEqual([j['title'] for j in json.loads(self.bucket.files['digest.json'])['earlier']], ['DevOps Engineer', 'Platform Engineer'])
+        self.assertEqual(self.folders()['Cloud Engineer'], ('saved', True))
+        self.run_on(day(15))
+        self.assertEqual(set(self.folders()), {'DevOps Engineer', 'Cloud Engineer'})
+
+    def test_an_unreadable_old_digest_does_not_stop_a_run(self):
+        self.bucket.files['digest.json'] = 'broken'
+        self.assertEqual(self.run_on(dt.date(2026, 1, 1), ad()), ['Platform Engineer'])
