@@ -17,7 +17,7 @@ import requests
 
 LOG = logging.getLogger('dashboard.tailor')
 URL = 'https://openrouter.ai/api/v1/chat/completions'
-AD_CHARS = 12_000
+AD_CHARS = 20_000
 READER = 'openai/gpt-6-luna'  # splits the CV into facts
 # Checks the lines. From another company than the default writing model, so they don't share blind spots.
 CHECKER = 'mistralai/mistral-5-flash'

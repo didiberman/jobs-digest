@@ -35,6 +35,12 @@ def snapshot(job):
     return item
 
 
+def full_ad(text):
+    """The ad text, or '' if a board only gave a teaser (Reed sometimes sends 150 characters and "...")."""
+    text = (text or '').strip()
+    return '' if len(text) < 400 or (len(text) < 1000 and text.endswith(('...', '…'))) else text
+
+
 def find(bucket, key):
     """The job with this id, with the full ad text ('' if it was found before ads were kept)."""
     try:
@@ -43,7 +49,7 @@ def find(bucket, key):
         digest = {}
     job = next((j for j in digest.get('jobs', []) if job_id(j) == key), None)
     if job:
-        return dict(snapshot(job), ad=job.get('description') or '')
+        return dict(snapshot(job), ad=full_ad(job.get('description')))
     try:
         record = json.loads(bucket.blob(FILE).download_as_text()).get('records', {}).get(key)
     except NotFound:
@@ -85,7 +91,7 @@ def present(job):
 def entries(digest, state):
     current = {job_id(j): snapshot(j) for j in digest.get('jobs', [])}
     records = state.get('records', {})
-    with_ad = {job_id(j) for j in digest.get('jobs', []) if j.get('description')} | {k for k, r in records.items() if r.get('ad')}
+    with_ad = {job_id(j) for j in digest.get('jobs', []) if full_ad(j.get('description'))} | {k for k, r in records.items() if r.get('ad')}
     for key, record in records.items():
         current.setdefault(key, record['job'])
     return [dict(present(job), id=key, folder=records.get(key, {}).get('folder', 'inbox'), has_ad=key in with_ad)

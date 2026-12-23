@@ -129,7 +129,7 @@
       if (run && run.text) parts = [el('div', {className: 'busy', textContent: run.text + ' You can keep browsing.'})];
       else if (asking.has(current)) {
         const id = current, box = el('textarea', {'aria-label': 'Job ad', placeholder: 'Paste the whole ad'});
-        parts = ['This job was found before full ads were kept. Open the ad, copy its text and paste it here.', box,
+        parts = ['The job board didn\'t give us the full ad. Open it, copy the text and paste it here.', box,
           el('div', {className: 'row'}, el('button', {type: 'button', className: 'primary', textContent: 'Tailor CV and letter', on: () => tailor(id, box.value)}),
             el('button', {type: 'button', className: 'ghost', textContent: 'Cancel', on: () => { asking.delete(id); bar(); }}))];
       } else if (run && run.error) parts = [el('span', {className: 'err', textContent: run.error})];
