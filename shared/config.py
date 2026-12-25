@@ -9,8 +9,27 @@ Change the profile, keywords, countries and keyword rules from the dashboard for
 """
 import datetime as dt
 import json
+import os
 import re
 from urllib.parse import urlsplit
+
+
+def openrouter_headers(api_key=None):
+    """Use one app identity for the worker and dashboard, including unauthenticated model discovery."""
+    # Send only the configured origin. Never forward a request host, path, query or credentials.
+    origin = 'http://localhost/job-digest'
+    try:
+        url = urlsplit(os.environ.get('DASHBOARD_URL', ''))
+        if url.scheme in ('http', 'https') and url.hostname and url.username is None:
+            origin = f'{url.scheme}://{url.netloc}'
+    except ValueError:
+        pass
+    headers = {'HTTP-Referer': origin, 'X-OpenRouter-Title': 'job-digest',
+               'X-OpenRouter-App-Visibility': 'hidden'}
+    if api_key:
+        headers['Authorization'] = f'Bearer {api_key}'
+    return headers
+
 
 # Example profile. Replace it from the dashboard; the saved version lives in the state bucket.
 CANDIDATE = """Senior platform / DevOps engineer. Strongest in Kubernetes (managed clusters on AWS),

@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+import config
+
 LOG = logging.getLogger('dashboard.tailor')
 URL = 'https://openrouter.ai/api/v1/chat/completions'
 AD_CHARS = 20_000
@@ -61,7 +63,7 @@ class Model:
         }
         try:
             r = requests.post(URL, json=body, timeout=(10, 85),
-                              headers={'Authorization': f'Bearer {self.api_key}', 'X-Title': 'jobs-digest'})
+                              headers=config.openrouter_headers(self.api_key))
         except requests.RequestException as exc:
             raise TailorError('The AI did not answer in time. Try again.') from exc
         if r.status_code == 402:

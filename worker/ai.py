@@ -153,8 +153,7 @@ class Reviewer:
 
     def _post(self, body):
         for wait in (3, 10, 0):
-            response = requests.post(URL, json=body, timeout=self.timeout, headers={
-                'Authorization': f'Bearer {self.api_key}', 'X-Title': 'jobs-digest'})
+            response = requests.post(URL, json=body, timeout=self.timeout, headers=config.openrouter_headers(self.api_key))
             if response.status_code not in (429, 502, 503) or not wait:
                 return response
             time.sleep(wait)  # busy provider: many ads are reviewed at once
