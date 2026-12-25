@@ -4,6 +4,15 @@
     const query = $('#job-query'), verify = $('#verify-only'), undo = $('#undo-move');
     const actions = $('#job-actions'), content = $('#job-content'), notice = $('#job-notice');
     const history = [];
+    const start = new Set(rows.filter(row => row.dataset.status === 'inbox'));
+    const progress = $('#review-progress');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    for (const row of rows) {
+      const company = $('.company-line span', row).textContent;
+      let hash = 0;
+      for (const letter of company) hash = (hash * 31 + letter.codePointAt(0)) % 360;
+      row.style.setProperty('--hue', hash);
+    }
     let selected = rows.find(row => row.dataset.id === panel.dataset.position);
     let folder = selected?.dataset.status || 'inbox', visible = [], pending = false, timer;
 
@@ -19,13 +28,17 @@
       if (!row) {
         const empty = document.createElement('div');
         empty.className = 'empty';
-        empty.textContent = query.value || verify.checked ? 'No matching jobs. Clear your search or filters.'
+        if (folder === 'inbox' && !query.value && !verify.checked && start.size) {
+          empty.classList.add('finished');
+          empty.textContent = 'All caught up! Your next digest will appear here.';
+        } else empty.textContent = query.value || verify.checked ? 'No matching jobs. Clear your search or filters.'
           : folder === 'inbox' ? 'Nothing left to review. New jobs will appear after the next search.'
           : 'No jobs in this folder yet.';
         content.replaceChildren(empty);
         return;
       }
       const template = document.getElementById('job-' + row.dataset.id);
+      content.style.setProperty('--hue', row.style.getPropertyValue('--hue'));
       content.replaceChildren(template.content.cloneNode(true));
       content.scrollTop = 0;
       const link = $('#open-ad');
@@ -33,7 +46,9 @@
       link.href = template.dataset.link;
       $$('[data-move]').forEach(button => button.hidden = button.dataset.move === folder);
       const list = $('#job-list'), rect = row.getBoundingClientRect(), box = list.getBoundingClientRect();
-      if (rect.bottom > box.bottom) list.scrollTop += rect.bottom - box.bottom;
+      if (list.scrollWidth > list.clientWidth) {
+        list.scrollLeft += rect.left + rect.width / 2 - box.left - box.width / 2;
+      } else if (rect.bottom > box.bottom) list.scrollTop += rect.bottom - box.bottom;
       else if (rect.top < box.top) list.scrollTop += rect.top - box.top;
     }
 
@@ -42,9 +57,14 @@
       const matches = rows.filter(row => (!verify.checked || row.dataset.verify === '1') && row.dataset.search.includes(term));
       folders.forEach(button => {
         button.setAttribute('aria-pressed', button.dataset.folder === folder);
-        $('span', button).textContent = matches.filter(row => row.dataset.status === button.dataset.folder).length;
+        if (button.dataset.folder === folder) $('#folder-heading').textContent = $('span', button).textContent;
+        $('.count', button).textContent = rows.filter(row => row.dataset.status === button.dataset.folder).length;
       });
-      $('#inbox-count').textContent = rows.filter(row => row.dataset.status === 'inbox').length;
+      const done = rows.filter(row => start.has(row) && row.dataset.status !== 'inbox').length;
+      progress.hidden = !start.size || folder !== 'inbox';
+      $('span', progress).textContent = done + ' of ' + start.size + ' reviewed this session';
+      $('progress', progress).max = start.size || 1;
+      $('progress', progress).value = done;
       visible = matches.filter(row => row.dataset.status === folder);
       const included = new Set(visible);
       rows.forEach(row => row.hidden = !included.has(row));
@@ -64,7 +84,10 @@
       if (!selected) return;
       const row = selected;
       timer = setTimeout(() => persist(row, 'position').catch(() => {
-        if (row === selected && !pending) notice.textContent = 'Could not sync your reading position.';
+        if (row === selected && !pending) {
+          notice.className = '';
+          notice.textContent = 'Could not sync your reading position.';
+        }
       }), 700);
     }
 
@@ -74,11 +97,16 @@
       const previous = row.dataset.status;
       const i = visible.indexOf(row), next = visible[i + 1] || visible[i - 1];
       pending = true;
+      notice.className = '';
       notice.textContent = 'Saving…';
       undo.disabled = true;
       $$('[data-move]').forEach(button => button.disabled = true);
       try {
         await persist(row, target);
+        if (!reverting && !reduced.matches && selected === row && !panel.hidden && row.animate) {
+          await row.animate([{opacity:1}, {opacity:0, transform:'translateX(-16px)'}],
+            {duration:150, easing:'ease-in'}).finished.catch(() => {});
+        }
         row.dataset.status = target;
         if (reverting) {
           history.pop();
@@ -90,6 +118,7 @@
           history.push({row, previous});
           filter(selected === row ? next : selected);
         }
+        notice.className = reverting ? '' : 'confirmed';
         notice.textContent = reverting ? 'Last change undone.' : $('strong', row).textContent + ' · ' +
           ({saved:'Saved', applied:'Applied', passed:'Irrelevant, won’t come back', inbox:'Restored'})[target];
         undo.hidden = history.length === 0;
@@ -112,7 +141,13 @@
         remember();
       }
     }
-    folders.forEach(button => button.onclick = () => { folder = button.dataset.folder; filter(); remember(); });
+    folders.forEach(button => button.onclick = () => {
+      window.history.replaceState(null, '', '#leads');
+      show('leads');
+      folder = button.dataset.folder;
+      filter();
+      remember();
+    });
     rows.forEach(row => row.onclick = () => { display(row); remember(); });
     query.oninput = verify.onchange = () => { filter(selected); remember(); };
     $('#job-prev').onclick = () => step(-1);
@@ -123,7 +158,7 @@
       if (last) change(last.row, last.previous, true);
     };
     document.addEventListener('keydown', event => {
-      if (panel.hidden || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
+      if (panel.hidden || panel.closest('[inert]') || appearance.open || event.repeat || event.metaKey || event.ctrlKey || event.altKey ||
           event.target.matches('input,textarea,select,[contenteditable]')) return;
       switch (event.key.toLowerCase()) {
         case 'j': step(1); break;

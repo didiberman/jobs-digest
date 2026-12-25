@@ -94,12 +94,15 @@ def present(job):
 
 
 def entries(digest, state):
-    current = {job_id(j): snapshot(j) for j in listed(digest)}
+    current = {job_id(j): snapshot(j) for j in digest.get('jobs', [])}
+    latest = set(current)
+    for job in digest.get('earlier', []):
+        current.setdefault(job_id(job), snapshot(job))
     records = state.get('records', {})
     with_ad = {job_id(j) for j in listed(digest) if full_ad(j.get('description'))} | {k for k, r in records.items() if r.get('ad')}
     for key, record in records.items():
         current.setdefault(key, record['job'])
-    return [dict(present(job), id=key, folder=records.get(key, {}).get('folder', 'inbox'), has_ad=key in with_ad)
+    return [dict(present(job), id=key, latest=key in latest, folder=records.get(key, {}).get('folder', 'inbox'), has_ad=key in with_ad)
             for key, job in current.items()]
 
 

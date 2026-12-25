@@ -1,0 +1,71 @@
+{% macro icon(name) -%}
+<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+{% set paths = {
+'inbox':'M3 13l3-9h12l3 9v7H3z M3 13h5l2 3h4l2-3h5',
+'saved':'M5 21V5q0-2 2-2h10q2 0 2 2v16l-7-5z',
+'applied':'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M8 12l3 3 5-6',
+'passed':'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M8 12h8',
+'applications':'M5 3h9l5 5v13H5z M14 3v6h5 M9 13h6 M9 17h4',
+'overview':'M2 12h5l3-9 4 18 3-9h5',
+'settings':'M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2 M15 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M10 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M18 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+'palette':'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9 M12 3v18 M15 4v16 M18 6v12',
+'logout':'M10 4H4v16h6 M9 12h12m-5-5 5 5-5 5',
+'panel':'M3 4h18v16H3z M9 4v16',
+'play':'M6 4v16l13-8z','pause':'M8 5v14m8-14v14',
+'search':'M17 10a7 7 0 1 1-7-7 7 7 0 0 1 7 7 M15 15l6 6',
+'external':'M14 4h6v6m0-6L10 14 M10 5H4v15h15v-6',
+'spark':'M10 4q0 9 8 9-8 0-8 9 0-9-8-9 8 0 8-9 M19 2v6m-3-3h6',
+'upload':'M12 16V3m-6 6 6-6 6 6 M4 15v6h16v-6',
+'close':'M6 6l12 12M6 18 18 6'
+} %}
+{% macro navigation() %}
+<button id="shade" aria-label="Close navigation" tabindex="-1"></button>
+<aside id="sidebar" aria-label="Workspace">
+  <div class="brand"><span class="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 12l5 5L20 6"/></svg></span><span>Job Digest</span>
+    <button class="ghost mobile" id="close-nav" aria-label="Close menu">{{ icon('close') }}</button>
+  </div>
+  <nav aria-label="Job folders">
+    <h3>Jobs</h3>
+    {% for folder, label in [('inbox','Inbox'),('saved','Saved'),('applied','Applied'),('passed','Irrelevant')] %}
+    <button data-folder="{{ folder }}" title="{{ label }}" aria-label="{{ label }}">{{ icon(folder) }}<span>{{ label }}</span><b class="count">{{ entries|selectattr('folder','equalto',folder)|list|length }}</b></button>
+    {% endfor %}
+  </nav>
+  <nav aria-label="Dashboard">
+    <h3>Workspace</h3>
+    {% for tab, label in [('applications','CV & applications'),('overview','Runs'),('settings','Settings')] %}
+    <button data-tab="{{ tab }}" title="{{ label }}" aria-label="{{ label }}">{{ icon(tab) }}<span>{{ label }}</span></button>
+    {% endfor %}
+  </nav>
+  <div class="account">
+    <button id="appearance-button" title="Appearance" aria-label="Appearance">{{ icon('palette') }}<span>Appearance</span></button>
+    <form method="post" action="/app/logout"><input type="hidden" name="csrf" value="{{ csrf }}">
+      <button type="submit" title="{{ 'Signed in as ' ~ user if user else 'Sign out' }}" aria-label="Sign out">{{ icon('logout') }}<span>Sign out</span></button>
+    </form>
+  </div>
+</aside>
+<dialog id="appearance" aria-labelledby="appearance-heading">
+  <form method="dialog">
+    <div class="row"><h2 id="appearance-heading">Appearance</h2><span class="spacer"></span><button class="ghost" aria-label="Close">{{ icon('close') }}</button></div>
+    {% for key, title, values in [('theme','Color theme',['system','light','dark']),('density','Job list density',['comfortable','compact'])] %}
+    <fieldset><legend>{{ title }}</legend>
+      {% for value in values %}<button type="button" data-pref="{{ key }}" value="{{ value }}">{{ value|capitalize }}</button>{% endfor %}
+    </fieldset>
+    {% endfor %}
+    <p class="hint">Saved on this device.</p>
+  </form>
+</dialog>
+<header class="top">
+  <button class="ghost" id="toggle-nav" aria-controls="sidebar" aria-label="Toggle navigation" title="Toggle navigation">{{ icon('panel') }}</button>
+  <span class="mobile">Job Digest</span>
+  <span class="pill {{ 'off' if cfg.paused else 'on' }}"><span class="dot"></span>{{ 'Paused' if cfg.paused else 'Active' }}</span>
+  {% if status.pending %}
+    <a href="#overview" id="activity" class="busy" role="status">{{ 'Running' if status.result == 'running' else 'Run requested' }}</a>
+  {% elif not cfg.paused %}<span class="next-run">Next search · {{ status.next_run }}</span>{% endif %}
+  <span class="spacer"></span>
+  <form method="post" action="/app/pause"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="pause" type="submit" aria-label="{{ 'Resume' if cfg.paused else 'Pause' }}">{{ icon('play' if cfg.paused else 'pause') }}<span>{{ 'Resume' if cfg.paused else 'Pause' }}</span></button></form>
+  <form method="post" action="/app/run" onsubmit="return confirm('{{ 'Finish the previous delivery?' if status.retry else 'Start a search now? It uses Apify and AI credit.' }}')"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="primary" type="submit" {% if status.pending %}disabled{% endif %}>{{ icon('play') }}{{ 'Retry delivery' if status.retry else 'Run now' }}</button>
+  </form>
+</header>
+{% endmacro %}

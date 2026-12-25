@@ -277,6 +277,21 @@ def next_run(state, cfg):
     return slot.strftime('%a %d %b, 09:00 ') + TZ.key.split('/')[-1].replace('_', ' ')
 
 
+def run_result(state):
+    # A worker marked running without a live lease was interrupted.
+    return 'failed' if state.get('status') == 'running' else state.get('status')
+
+
+@app.get(APP + '/run-status')
+@login_required
+def run_status():
+    if config.active_lock(read_json('run_lock.json')):
+        return {'result': 'running'}
+    if bucket().blob('run_request.json').exists():
+        return {'result': 'requested'}
+    return {'result': run_result(read_json('state.json'))}
+
+
 @app.get(APP)
 @login_required
 def index():
@@ -291,7 +306,7 @@ def index():
     status = {
         'last_attempt': state.get('last_attempt_at') or state.get('last_attempt'),
         'last_sent': state.get('last_sent'),
-        'result': 'running' if running else ('failed' if state.get('status') == 'running' else state.get('status')),
+        'result': 'running' if running else run_result(state),
         'retry': bool(state.get('outbox')),
         'error': state.get('last_error'),
         'last_skip': state.get('last_skip'),
@@ -409,7 +424,7 @@ def run_now():
             pass
         flash('Could not start the run. Check the dashboard logs.', 'error')
         return redirect(APP)
-    flash('Run started. It takes about 5-10 minutes; the email and this page update when it finishes.', 'ok')
+    flash('Run started. It takes about 5-10 minutes; you can keep browsing while it runs.', 'ok')
     return redirect(APP)
 
 

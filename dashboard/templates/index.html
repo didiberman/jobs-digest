@@ -2,8 +2,13 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow"><title>Job Digest</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Cpath d='M9 17l5 5 9-11' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<script>
+  for (const key of ['theme','density','rail']) {
+    try { document.documentElement.dataset[key] = localStorage.getItem('digest.' + key) || ''; } catch {}
+  }
+</script>
 {% include '_style.html' %}</head>
-<body>
+<body class="dashboard">
 {# ---------- helpers ---------- #}
 {% set short = {'indeed': 'Indeed', 'linkedin': 'LinkedIn', 'reed': 'Reed', 'dice': 'Dice', 'seek': 'SEEK', 'stepstone': 'StepStone',
                 'xing': 'XING', 'wttj': 'WTTJ', 'remote': 'Remote boards', 'arbeitnow': 'Arbeitnow'} %}
@@ -25,27 +30,10 @@
 {% set funnel = digest.funnel or {} %}
 {% set scanned = funnel.values()|sum %}
 
-{# ---------- top bar ---------- #}
-<div class="top"><div class="wrap">
-  <div class="bar">
-    <div class="brand"><span class="logo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></span>Job Digest</div>
-    {% if cfg.paused %}<span class="pill off"><span class="dot"></span>Paused</span>{% else %}<span class="pill on"><span class="dot"></span>Active</span>{% endif %}
-    {% if status.pending %}<span class="pill"><span class="dot"></span>{{ 'Running' if status.result == 'running' else 'Run requested' }}</span>{% endif %}
-    <span class="spacer"></span>
-    <form method="post" action="/app/run" class="inline" onsubmit="return confirm('{{ 'Finish the previous delivery?' if status.retry else 'Start a search now? It uses Apify and AI credit.' }}')"><input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="primary" type="submit" {% if status.pending %}disabled{% endif %}><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4v16l13-8z"/></svg>{{ 'Retry delivery' if status.retry else 'Run now' }}</button></form>
-    <form method="post" action="/app/pause" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button type="submit">{{ 'Resume' if cfg.paused else 'Pause' }}</button></form>
-    <form method="post" action="/app/logout" class="inline hide-sm"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost" type="submit" {% if user %}title="Signed in as {{ user }}"{% endif %}>Sign out</button></form>
-  </div>
-  <nav class="tabs" role="tablist">
-    <button class="tab" role="tab" data-tab="leads" aria-selected="true">Inbox<span class="count" id="inbox-count">{{ entries|selectattr('folder','equalto','inbox')|list|length }}</span></button>
-    <button class="tab" role="tab" data-tab="applications">CV &amp; applications</button>
-    <button class="tab" role="tab" data-tab="overview">Runs</button>
-    <button class="tab" role="tab" data-tab="settings">Settings</button>
-  </nav>
-</div></div>
-
+{% from '_navigation.html' import navigation, icon with context %}
+{{ navigation() }}
 <main class="wrap">
+<div class="toast" id="run-update" role="status" hidden><span></span><button onclick="location.reload()">Refresh</button></div>
 {% with msgs = get_flashed_messages(with_categories=true) %}{% for cat, m in msgs %}
   <div class="toast {{ cat }}" role="status">{{ m }}<button type="button" aria-label="Dismiss" onclick="this.parentNode.remove()">×</button></div>
 {% endfor %}{% endwith %}
@@ -62,12 +50,13 @@
 {% include '_inbox.html' %}
 {% include '_applications.html' %}
 
-<section id="tab-overview" role="tabpanel" class="stack" hidden>
+<section id="tab-overview" role="region" class="stack" hidden>
+  <h1>Runs</h1>
   <div class="kpis">
     <div class="kpi"><div class="k">Next run</div><div class="v">{{ status.next_run }}</div><div class="s">every {{ cfg.interval_days }} day{{ 's' if cfg.interval_days != 1 }}</div></div>
-    <div class="kpi"><div class="k">Last run{% if status.result %} · {{ status.result }}{% endif %}</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
-    <div class="kpi"><div class="k">Jobs emailed</div><div class="v">{{ status.seen }}</div><div class="s">remembered for 90 days, or for good once sorted</div></div>
-    <div class="kpi"><div class="k">Dropped by AI</div><div class="v">{{ status.rejected }}</div><div class="s">not re-checked for 30 days</div></div>
+    <div class="kpi"><div class="k" data-result>Last run{% if status.result %} · {{ status.result }}{% endif %}</div><div class="v" data-when="{{ status.last_attempt or '' }}">{{ (status.last_attempt or 'never')[:10] }}</div><div class="s">last email {{ status.last_sent or 'never' }}</div></div>
+    <div class="kpi"><div class="k">Jobs emailed</div><div class="v" data-counter>{{ status.seen }}</div><div class="s">remembered for 90 days, or for good once sorted</div></div>
+    <div class="kpi"><div class="k">Dropped by AI</div><div class="v" data-counter>{{ status.rejected }}</div><div class="s">not re-checked for 30 days</div></div>
     {% set orb = status.balances.get('openrouter') or {} %}
     {% if orb.key_month is defined %}
     <div class="kpi"><div class="k">AI spend this month</div><div class="v">${{ '%.2f'|format(orb.key_month) }}</div><div class="s">whole key · digest runs ${{ '%.2f'|format(status.ai_spent) }}</div></div>
@@ -90,8 +79,11 @@
         {% if kind == 'apify' %}
           {# Apify has a real monthly limit, so a meter makes sense. #}
           {% set pct = (100 * b.remaining / b.limit) if b.limit else 0 %}
+          {% if b.limit %}
+          {% set pct = [[pct, 0]|max, 100]|min %}
+          <div class="ring {{ level }}" style="--pct:{{ pct }}%"><span>{{ pct|round|int }}%</span></div>
+          {% endif %}
           <div class="row" style="align-items:baseline"><span style="font-size:22px;font-weight:700">${{ '%.2f'|format(b.remaining) }}</span><span class="muted">left of ${{ '%.2f'|format(b.limit) }} this month</span></div>
-          <div class="meter {{ level }}"><span style="width:{{ [[pct, 0]|max, 100]|min }}%"></span></div>
           <div class="hint">{% if b.resets %}Resets {{ b.resets }}. {% endif %}Alert below ${{ '%.2f'|format(threshold) }}.</div>
         {% else %}
           {# OpenRouter credit is pay-as-you-go: show what's left and what this key spends, not a meter against lifetime credit. #}
@@ -109,12 +101,15 @@
     <div class="card-head"><h2>Last run</h2>{% if digest.at %}<span class="muted" data-when="{{ digest.at }}">{{ digest.at[:16]|replace('T', ' ') }} UTC</span>{% endif %}</div>
     {% if digest.at %}
       <div class="funnel">
-        <div class="step"><div class="n">{{ '{:,}'.format(scanned) if scanned else '—' }}</div><div class="l">ads scanned</div></div>
-        <div class="step"><div class="n">{{ '{:,}'.format(funnel.get('passed', 0)) if scanned else '—' }}</div><div class="l">passed keyword filter</div></div>
-        <div class="step"><div class="n">{{ digest.candidates }}</div><div class="l">new, unique jobs</div></div>
-        <div class="step"><div class="n">{{ (digest.dropped or [])|length }}</div><div class="l">dropped by AI</div></div>
-        <div class="step"><div class="n">{{ jobs|length }}</div><div class="l">emailed</div></div>
+        {% for label, amount in [('Ads scanned', scanned), ('Passed keywords', funnel.get('passed', 0)),
+                                 ('New unique jobs', digest.candidates or 0), ('Jobs emailed', jobs|length)] %}
+        {% set pct = (100 * amount / scanned) if scanned else 0 %}
+        <div class="stage" tabindex="0" style="--pct:{{ pct }}%">
+          <span>{{ label }}</span><i></i><b><span class="total">{{ '{:,}'.format(amount) if scanned or amount else '—' }}</span><small>{{ '%.1f'|format(pct) ~ '%' if scanned else '—' }}</small></b>
+        </div>
+        {% endfor %}
       </div>
+      <p class="hint">{{ (digest.dropped or [])|length }} dropped by AI. {% if scanned %}Hover or focus a row for its share of scanned ads.{% endif %}</p>
       {% if scanned %}
       <details style="margin-top:16px"><summary>Why ads were left out ({{ funnel.get('passed', 0) }} of {{ scanned }} ads passed)</summary>
         <p class="hint">A very large count on one rule can mean it's too strict.</p>
@@ -136,7 +131,8 @@
 </section>
 
 {# ================= SETTINGS ================= #}
-<section id="tab-settings" role="tabpanel" hidden>
+<section id="tab-settings" role="region" hidden>
+<h1>Settings</h1>
 <form method="post" action="/app/settings" id="settings-form" class="settings">
   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="generation" value="{{ generation }}">
   <input type="hidden" name="paused" value="{{ 'on' if cfg.paused else '' }}">
@@ -274,11 +270,16 @@
   var $ = function (s, r) { return (r || document).querySelector(s); };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
 
+  {% include '_workspace.js' %}
+
   /* ---- tabs (hash-based: #leads, #settings, or a settings section like #ai) ---- */
   var tabs = $$('[data-tab]');
   function show(name, scrollTo) {
-    tabs.forEach(function (t) { t.setAttribute('aria-selected', t.dataset.tab === name); });
+    tabs.forEach(function (t) { t.setAttribute('aria-pressed', t.dataset.tab === name); });
     ['overview', 'leads', 'applications', 'settings'].forEach(function (n) { $('#tab-' + n).hidden = n !== name; });
+    if (name === 'overview') animateTotals();
+    document.body.dataset.view = name;
+    closeMenu();
     if (scrollTo) { var el = document.getElementById(scrollTo); if (el) el.scrollIntoView(); } else window.scrollTo(0, 0);
   }
   function route() {
