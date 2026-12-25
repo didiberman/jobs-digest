@@ -118,6 +118,17 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('value="GB" data-country="GB"', body)
         self.assertIn('mistral-5-flash', body)
 
+    def test_dashboard_brand_and_favicon(self):
+        login = self.c.get('/app/login').get_data(as_text=True)
+        self.login()
+        for page in (login, self.c.get('/app').get_data(as_text=True)):
+            self.assertIn('<title>Kestrel</title>', page)
+            self.assertIn('class="wordmark">Kestrel</span>', page)
+            self.assertIn('href="/static/kestrel.svg"', page)
+        with self.c.get('/static/kestrel.svg') as icon:
+            self.assertEqual(icon.mimetype, 'image/svg+xml')
+            self.assertIn(b'<svg', icon.data)
+
     def test_dashboard_navigation_and_latest_digest(self):
         job = {'title': 'Engineer', 'company': 'A & B', 'url': 'https://example.org/1',
                'ai': {'fit_score': 8, 'why': 'Experience with <cloud>'}}
@@ -277,7 +288,7 @@ class CloudflareAccessTests(unittest.TestCase):
         body = r.get_data(as_text=True)
         self.assertIn('Continue with Google', body)
         self.assertIn('href="/app"', body)
-        self.assertNotIn('Job Digest', body)                    # says nothing about what is behind it
+        self.assertNotIn('Kestrel', body)                       # keep the private dashboard brand behind login
 
     def test_share_preview_is_public_but_other_static_paths_stay_guarded(self):
         page = self.c.get('/?share=1', base_url='https://origin.run.app',
