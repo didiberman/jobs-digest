@@ -118,6 +118,40 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('value="GB" data-country="GB"', body)
         self.assertIn('mistral-5-flash', body)
 
+    def test_dashboard_navigation_and_latest_digest(self):
+        job = {'title': 'Engineer', 'company': 'A & B', 'url': 'https://example.org/1',
+               'ai': {'fit_score': 8, 'why': 'Experience with <cloud>'}}
+        digest = {'jobs': [job], 'earlier': [dict(job, url='https://example.org/2')]}
+        self.d.read_json.side_effect = lambda name: digest if name == 'digest.json' else {}
+        self.login()
+        body = self.c.get('/app').get_data(as_text=True)
+        self.assertIn('data-folder="inbox"', body)
+        self.assertIn('data-pref="theme"', body)
+        self.assertIn('data-pref="density"', body)
+        self.assertEqual(body.count('class="fresh"'), 1)
+        self.assertEqual(body.count('class="job-row"'), 2)
+        self.assertIn('Experience with &lt;cloud&gt;', body)
+        self.assertNotIn('fit_score', body)
+
+    def test_run_status_is_private_and_tracks_worker_lease(self):
+        path = '/app/run-status'
+        self.assertEqual(self.c.get(path).status_code, 302)
+        self.login()
+        request = self.d.bucket().blob.return_value
+        request.exists.return_value = True
+        state = {'status': 'running', 'outbox': {'to': 'private@example.org'}}
+        files = {'state.json': state}
+        self.d.read_json.side_effect = lambda name: files.get(name, {})
+        self.assertEqual(self.c.get(path).json, {'result': 'requested'})
+        files['run_lock.json'] = {'expires_at': 10**11}
+        self.assertEqual(self.c.get(path).json, {'result': 'running'})
+        request.exists.return_value = False
+        files['run_lock.json'] = {'expires_at': 1}
+        self.assertEqual(self.c.get(path).json, {'result': 'failed'})
+        for result in ('successful', 'failed', 'partial'):
+            state['status'] = result
+            self.assertEqual(self.c.get(path).json, {'result': result})
+
     def test_dashboard_shows_keyword_filter_counts(self):
         digest = {'at': '2026-12-20T09:00:00+00:00', 'candidates': 3, 'jobs': [],
                   'funnel': {'passed': 3, 'title': 120, 'not English': 40}}

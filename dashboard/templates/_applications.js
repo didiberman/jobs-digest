@@ -124,7 +124,7 @@
     function bar() {
       const run = runs[current], done = data && current && data.items.find(i => i.job === current && i.status === 'ready');
       button.disabled = !!(run && run.text);
-      button.textContent = done ? 'Tailor again' : 'Tailor CV';
+      $('span', button).textContent = done ? 'Tailor again' : 'Tailor CV';
       let parts = [];
       if (run && run.text) parts = [el('div', {className: 'busy', textContent: run.text + ' You can keep browsing.'})];
       else if (asking.has(current)) {
