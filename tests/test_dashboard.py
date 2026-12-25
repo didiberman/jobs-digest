@@ -122,10 +122,10 @@ class DashboardTests(unittest.TestCase):
         login = self.c.get('/app/login').get_data(as_text=True)
         self.login()
         for page in (login, self.c.get('/app').get_data(as_text=True)):
-            self.assertIn('<title>Kestrel</title>', page)
-            self.assertIn('class="wordmark">Kestrel</span>', page)
-            self.assertIn('href="/static/kestrel.svg"', page)
-        with self.c.get('/static/kestrel.svg') as icon:
+            self.assertIn('<title>JobMaster</title>', page)
+            self.assertIn('class="wordmark">JobMaster</span>', page)
+            self.assertIn('href="/static/jobmaster.svg"', page)
+        with self.c.get('/static/jobmaster.svg') as icon:
             self.assertEqual(icon.mimetype, 'image/svg+xml')
             self.assertIn(b'<svg', icon.data)
 
@@ -288,7 +288,7 @@ class CloudflareAccessTests(unittest.TestCase):
         body = r.get_data(as_text=True)
         self.assertIn('Continue with Google', body)
         self.assertIn('href="/app"', body)
-        self.assertNotIn('Kestrel', body)                       # keep the private dashboard brand behind login
+        self.assertNotIn('JobMaster', body)                       # keep the private dashboard brand behind login
 
     def test_share_preview_is_public_but_other_static_paths_stay_guarded(self):
         page = self.c.get('/?share=1', base_url='https://origin.run.app',
