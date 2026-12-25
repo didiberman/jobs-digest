@@ -1,3 +1,4 @@
+{% from '_brand.html' import wordmark %}
 {% macro icon(name) -%}
 <svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
 {%- endmacro %}
@@ -22,7 +23,7 @@
 {% macro navigation() %}
 <button id="shade" aria-label="Close navigation" tabindex="-1"></button>
 <aside id="sidebar" aria-label="Workspace">
-  <div class="brand"><span class="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M4 12l5 5L20 6"/></svg></span><span>Job Digest</span>
+  <div class="brand">{{ wordmark() }}
     <button class="ghost mobile" id="close-nav" aria-label="Close menu">{{ icon('close') }}</button>
   </div>
   <nav aria-label="Job folders">
@@ -57,7 +58,7 @@
 </dialog>
 <header class="top">
   <button class="ghost" id="toggle-nav" aria-controls="sidebar" aria-label="Toggle navigation" title="Toggle navigation">{{ icon('panel') }}</button>
-  <span class="mobile">Job Digest</span>
+  <span class="brand mobile">{{ wordmark() }}</span>
   <span class="pill {{ 'off' if cfg.paused else 'on' }}"><span class="dot"></span>{{ 'Paused' if cfg.paused else 'Active' }}</span>
   {% if status.pending %}
     <a href="#overview" id="activity" class="busy" role="status">{{ 'Running' if status.result == 'running' else 'Run requested' }}</a>
