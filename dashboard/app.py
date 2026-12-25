@@ -244,7 +244,7 @@ def logout():
 def openrouter_models():
     if time.time() - _models['at'] > 3600:
         try:
-            data = requests.get('https://openrouter.ai/api/v1/models', timeout=10).json()['data']
+            data = requests.get('https://openrouter.ai/api/v1/models', headers=config.openrouter_headers(), timeout=10).json()['data']
             _models['items'] = {m['id']: m for m in data if 'structured_outputs' in (m.get('supported_parameters') or [])}
             _models['at'] = time.time()
         except Exception:

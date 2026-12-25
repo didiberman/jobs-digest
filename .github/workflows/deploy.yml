@@ -146,6 +146,7 @@ jobs:
       BUILD_BUCKET: gs://${{ secrets.BUILD_BUCKET }}
       STATE_BUCKET: ${{ secrets.STATE_BUCKET }}
       EMAIL_TO: ${{ secrets.EMAIL_TO }}
+      DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
       IMAGE: ${{ vars.GCP_REGION || 'europe-west3' }}-docker.pkg.dev/${{ secrets.GCP_PROJECT_ID }}/jobs-digest/dashboard:${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,5 +183,5 @@ jobs:
             --image="$REGISTRY/dashboard@$digest" \
             --service-account="jobs-digest-dashboard@$SA_DOMAIN" \
             --set-secrets="/secrets/dashboard-password/value=jobs-digest-dashboard-password:latest,/secrets/dashboard-session/value=jobs-digest-dashboard-session:latest,/secrets/openrouter/key=${{ vars.OPENROUTER_SECRET || 'jobs-digest-openrouter' }}:latest" \
-            --set-env-vars="STATE_BUCKET=$STATE_BUCKET,EMAIL_TO=$EMAIL_TO,GCP_PROJECT=$PROJECT,GCP_REGION=$REGION,JOB_NAME=jobs-digest,SCHEDULE_TIMEZONE=$SCHEDULE_TIMEZONE,ACCESS_TEAM_DOMAIN=$ACCESS_TEAM_DOMAIN,ACCESS_AUD=$ACCESS_AUD,ACCESS_EMAILS=$emails" \
+            --set-env-vars="STATE_BUCKET=$STATE_BUCKET,EMAIL_TO=$EMAIL_TO,DASHBOARD_URL=$DASHBOARD_URL,GCP_PROJECT=$PROJECT,GCP_REGION=$REGION,JOB_NAME=jobs-digest,SCHEDULE_TIMEZONE=$SCHEDULE_TIMEZONE,ACCESS_TEAM_DOMAIN=$ACCESS_TEAM_DOMAIN,ACCESS_AUD=$ACCESS_AUD,ACCESS_EMAILS=$emails" \
             --min-instances=0 --max-instances=1 --memory=512Mi --cpu=1 --concurrency=20 --quiet

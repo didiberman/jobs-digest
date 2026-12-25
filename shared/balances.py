@@ -1,6 +1,8 @@
 """Account balances, read live from Apify and OpenRouter. Shared by the worker (alerts) and the dashboard."""
 import requests
 
+import config
+
 
 def apify(token):
     """Apify's monthly usage against the account's monthly limit."""
@@ -15,7 +17,7 @@ def apify(token):
 def openrouter(api_key):
     """OpenRouter credit left on the whole account, plus what this key spent today and this month.
     total_credits is everything ever bought, so it is not a limit; 'remaining' is what matters."""
-    headers = {'Authorization': f'Bearer {api_key}'}
+    headers = config.openrouter_headers(api_key)
     response = requests.get('https://openrouter.ai/api/v1/credits', headers=headers, timeout=20)
     response.raise_for_status()
     data = response.json()['data']
