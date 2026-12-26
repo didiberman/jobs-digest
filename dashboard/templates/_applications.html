@@ -1,13 +1,13 @@
 <section id="tab-applications" role="region" aria-label="CV and applications" class="stack" hidden>
   <div>
     <h1 class="app-title">CV &amp; applications</h1>
-    <span class="hint">Add your CV and an example letter here. Then press Tailor CV on any job in your Inbox. Every line is traced back to your CV and checked before you get the PDF.</span>
+    <span class="hint">Add your CV and a letter template here. Then press Tailor CV on any job in your Inbox. Every line is traced back to your CV and checked before you get the PDF.</span>
   </div>
   <div id="app-notice" class="toast error" role="status" hidden></div>
 
   <div id="app-home" class="stack">
     <div class="cols">
-      {% for kind, label, note in (('cv', 'Your CV', 'The only source of facts about you.'), ('letter', 'Example cover letter', 'Optional. New letters follow its tone.')) %}
+      {% for kind, label, note in (('cv', 'Your CV', 'The only source of facts about you.'), ('letter', 'Cover letter template', 'Optional. Your words, filled in for each job.')) %}
       <div class="card doc" data-doc="{{ kind }}">
         <div class="card-head"><h2>{{ label }}</h2><span class="muted">{{ note }}</span></div>
         <div data-has hidden>
@@ -24,6 +24,9 @@
           <button type="button" class="drop-zone" data-pick>{{ icon('upload') }}<b>Choose a file</b><span class="hint">or drop it here. PDF, Word or text, up to 5 MB</span></button>
           <button type="button" class="ghost" data-text>Paste the text instead</button>
         </div>
+        {% if kind == 'letter' %}<p class="hint" style="margin-top:12px">Your text stays word for word. Put what should change per job in square brackets, as an instruction:
+          <i>[Two sentences on why this role interests me, tied to my CV]</i>. A letter without brackets is used as an example of your tone.
+          The greeting and sign-off are added for you.</p>{% endif %}
         <form data-paste hidden>
           <label class="f" for="paste-{{ kind }}">Text</label>
           <textarea id="paste-{{ kind }}" name="text" rows="14"></textarea>
