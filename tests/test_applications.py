@@ -177,6 +177,54 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(len(bad), len(t.lines_of(d)))
 
 
+TEMPLATE = """Dear team,
+
+I run platforms on AWS. CKNE is in progress.
+
+[Why this role interests me. Two sentences.]
+
+I'd be happy to have a call.
+
+Kind regards,
+Alex"""
+
+
+class TemplateTests(unittest.TestCase):
+    def draft(self, sentences, text=TEMPLATE):
+        p, m = profile(), Fake()
+        ask = m.ask
+        m.ask = lambda system, user, schema, *a: ({'contact': '', 'slots': [{'slot': '<slot1>', 'sentences': sentences}]}
+                                                  if schema is t.SLOTS_SCHEMA else ask(system, user, schema, *a))
+        d = t.write(m, p, JOB, text)
+        t.check(m, m, d, p, JOB, text)
+        return d, m
+
+    def test_own_words_stay_and_only_the_slot_is_checked(self):
+        d, m = self.draft([{'text': 'What interests me is your work with product teams.', 'sources': []}, {'text': 'I ran 90 clusters.', 'sources': ['r1b1']}])
+        self.assertEqual([[(l['text'], l['state']) for l in para] for para in d['letter']['paragraphs']], [
+            [('I run platforms on AWS.', 'template'), ('CKNE is in progress.', 'template')],
+            [('What interests me is your work with product teams.', 'checked')], [("I'd be happy to have a call.", 'template')]])
+        self.assertIn('I ran 90 clusters.', [r['rejected'] for r in d['removed']])
+        self.assertNotIn('Why this role', ' '.join(t.letter_facts(TEMPLATE).values()))  # an instruction is not a fact
+
+    def test_an_invented_source_does_not_sink_a_true_sentence(self):
+        d, _ = self.draft([{'text': 'I run 50+ EKS clusters.', 'sources': ['r1b1', 'q99']}, {'text': 'I ran 90 clusters.', 'sources': ['q99']}])
+        self.assertEqual([(l['text'], l['sources']) for l in d['letter']['paragraphs'][1]], [('I run 50+ EKS clusters.', ['r1b1'])])
+
+    def test_ad_names_are_backed_by_the_ad_but_never_prove_the_person(self):
+        d, _ = self.draft([{'text': 'What interests me is your use of Datadog.', 'sources': ['q1']},
+                           {'text': 'I write Terraform modules for Datadog.', 'sources': ['r1b2', 'q1']}])
+        self.assertEqual([l['text'] for l in d['letter']['paragraphs'][1]], ['What interests me is your use of Datadog.'])
+
+    def test_an_unfilled_slot_is_an_error(self):
+        with self.assertRaises(t.TailorError): self.draft([])
+
+    def test_reading_templates(self):
+        self.assertEqual(t.template('I like calm systems. See [my site](https://a.example).'), [])
+        self.assertEqual(t.template('Hi there,\nI like it. I want this because [a reason. Be brief].\nSee you.\nBest regards,\nAlex'),
+                         [[('I like it.', False), ('I want this because [a reason. Be brief].', True)], [('See you.', False)]])
+
+
 class PdfTests(unittest.TestCase):
     def test_pdf_holds_every_line_as_text(self):
         p, d = CheckTests().draft()

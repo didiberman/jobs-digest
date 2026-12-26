@@ -226,8 +226,40 @@ def facts(profile):
     return out
 
 
+SLOT = re.compile(r'\[[^\[\]]+\](?!\()')  # [an instruction], but not a [link](https://...)
+GREETING = re.compile(r'(?:dear|hi|hello|hey|to whom|sehr geehrte|liebe|hallo|guten tag)\b.{0,80}[,:!]', re.I)
+SIGN_OFF = re.compile(r'(?:(?:kind|best|warm|many)? ?regards|best wishes|best|sincerely|yours \w+|cheers|many thanks|thanks|thank you|'
+                      r'mit freundlichen grüßen|(?:viele|beste|freundliche) grüße)[,.!]?', re.I)
+
+
+def template(text):
+    """Paragraphs of [(sentence, is_slot)] if the letter has [instructions] to fill in, else []. A sentence without one is kept word for word.
+
+    The greeting and sign-off are dropped, because the finished letter adds its own."""
+    if not SLOT.search(text or ''):
+        return []
+    lines = text.strip().split('\n')
+    if GREETING.fullmatch(lines[0].strip()):
+        lines = lines[1:]
+    end = next((i for i, l in enumerate(lines) if i and SIGN_OFF.fullmatch(l.strip())), len(lines))
+    text = '\n'.join(lines[:end]).strip()
+    # Text from a PDF has no blank lines; there a line that ends a sentence ends the paragraph.
+    paragraphs = re.split(r'\n\s*\n' if re.search(r'\n\s*\n', text) else r'(?<=[.!?\]])\n', text)
+    out = []
+    for para in paragraphs:
+        para, slots = ' '.join(para.split()), []
+        hidden = SLOT.sub(lambda m: slots.append(m[0]) or f'\0{len(slots) - 1}\0', para)  # full stops inside a slot end nothing
+        parts = re.split(r'(?<=[.!?])\s+(?=[A-ZÄÖÜ\0])|(?<=\0)\s+(?=[A-ZÄÖÜ\0])', hidden)
+        rows = [(re.sub('\0(\\d+)\0', lambda m: slots[int(m[1])], p).strip(), '\0' in p) for p in parts if p.strip()]
+        if rows:
+            out.append(rows)
+    return out
+
+
 def letter_facts(text):
-    """Sentences of the example letter, usable as statements the user made about themselves."""
+    """Sentences of the example letter or template, usable as statements the user made about themselves."""
+    if filled := template(text):
+        text = ' '.join(s for para in filled for s, slot in para if not slot)
     text = re.sub(r'\s+', ' ', mask(text or ''))
     parts = [p.strip() for p in re.split(r'(?<=[.!?])\s+(?=[A-ZÄÖÜ])', text) if len(p.strip()) > 25]
     return {f'x{i}': p for i, p in enumerate(parts[:60], 1)}
@@ -244,6 +276,7 @@ CV_SCHEMA = _obj(
     summary=_arr(COVERING), experience=_arr(_obj(role=STR, bullets=_arr(COVERING))),
     projects=_arr(COVERING), skills=_arr(_obj(group=STR, items=IDS)))
 LETTER_SCHEMA = _obj(contact=STR, paragraphs=_arr(_arr(LINE)))
+SLOTS_SCHEMA = _obj(contact=STR, slots=_arr(_obj(slot=STR, sentences=_arr(LINE))))
 
 RULES = """Truth rules. Every line is checked against its sources by a program and by an independent reviewer, and rejected if it says more:
 - Use only what the cited facts state. Never add a tool, number, duration, scale, result, responsibility or seniority.
@@ -290,6 +323,30 @@ LETTER_PROMPT = f"""You write the body of a cover letter for one job ad.
 - contact: the full name of the person to address if the ad names one, copied exactly, else empty.
 - No greeting, sign-off, address or date; those are added later. Do not write the person's name."""
 
+TEMPLATE_PROMPT = f"""You complete a person's own cover letter template for one job ad. The template's text stays exactly as it is. You only write
+the parts marked <slot1>, <slot2>, ..., each following its instruction.
+
+{RULES}
+
+- Return every slot with its complete sentences, in order. If the instruction has text outside the square brackets, keep that text and
+  replace only the bracketed part.
+- Follow the instruction's length. If it gives none, write one or two sentences of at most 25 words each.
+- The letter must read as one piece by one person: match the template's voice, and do not repeat what its fixed text already says, including
+  its tools, certificates and numbers.
+- When asked why the role is interesting, pick what sets this ad apart: its product or field, its scale, a particular problem, how the team
+  works. Terraform, Kubernetes or CI/CD alone are in every such ad and are no reason. Choose points the CV can back up.
+- The sentence about the person's work must add a concrete detail from the CV, such as what was built and what it prevented or achieved.
+  It must not say the reason again in other words.
+- Being interested in the role is fine to say. Never invent motives, history or feelings about the company ("I have long admired", "I have
+  used your product"), do not flatter it, and do not explain to the employer what its own ad says.
+- Write like a person talking: short sentences, at most three tools in one, no "aligns with", "directly maps to" or "resonates".
+- If the ad asks for something the CV lacks, do not raise it.
+- sources: for each sentence, the ids behind it. CV facts and template sentences (x ids) prove things about the person. Ad quotes (q ids)
+  prove only things about the employer or the job. So a sentence on why the role is interesting cites only q ids, and the one on the person's work
+  cites CV facts. Name a tool only if a cited id names it.
+- contact: the full name of the person to address if the ad names one, copied exactly, else empty.
+- No greeting or sign-off. Do not write the person's name."""
+
 
 def _facts_text(profile):
     known, out = facts(profile), []
@@ -311,7 +368,7 @@ def _job_text(job):
 
 
 def write(model, profile, job, letter=''):
-    """First draft, unchecked. Returns {'requirements', 'cv', 'letter'} with every line in state 'new'."""
+    """First draft, unchecked. Returns {'requirements', 'cv', 'letter'} with every line in state 'new', or 'template' if it is the user's own."""
     base = f"CV facts:\n{_facts_text(profile)}\n\n{_job_text(job)}"
     raw = model.ask(CV_PROMPT, base, CV_SCHEMA, 12_000)
     known, ad = facts(profile), squash(job['ad'])
@@ -346,14 +403,31 @@ def write(model, profile, job, letter=''):
         'projects': [line(p) for p in raw['projects'] if p['text'].strip()],
         'skills': skills or [{'group': g['group'], 'items': [i['id'] for i in g['items']]} for g in profile['skills']]}}
 
-    example = ''
-    if letter:
-        example = '\n\nExample letter by this person. Write in this voice:\n' + '\n'.join(f'{k}: {v}' for k, v in letter_facts(letter).items())
     quotes = '\n'.join(f"{q['id']}: {q['quote']}" + ('' if q['evidence'] else '  [not covered by the CV]') for q in wanted)
-    raw = model.ask(LETTER_PROMPT, f'{base}\n\nAd quotes:\n{quotes}{example}', LETTER_SCHEMA, 6000)
+    said_by = letter_facts(letter)
+    said = '\n'.join(f'{k}: {v}' for k, v in said_by.items())
+    base += f'\n\nAd quotes:\n{quotes}'
+    if parts := template(letter):
+        ids = iter(range(1, 1000))
+        named = [[(f'slot{next(ids)}' if slot else '', s) for s, slot in para] for para in parts]
+        shown = '\n\n'.join(' '.join(f'<{n}>{s}</{n}>' if n else s for n, s in para) for para in named)
+        raw = model.ask(TEMPLATE_PROMPT, f'{base}\n\nWhat the template already says:\n{said}\n\nTemplate:\n{mask(shown)}', SLOTS_SCHEMA, 6000)
+        written = {m[0]: r['sentences'] for r in raw['slots'] if (m := re.search(r'slot\d+', r['slot']))}
+        if any(n and not any(s['text'].strip() for s in written.get(n, [])) for para in named for n, _ in para):
+            raise TailorError('Part of your letter template was not filled in. Try again.')
+        # The user's own sentences are theirs word for word, so there is nothing to check.
+        paragraphs = [[l for n, s in para for l in ([line(w) for w in written[n] if w['text'].strip()] if n else
+                                                    [line({'text': s, 'sources': []}, state='template')])] for para in named]
+    else:
+        example = f'\n\nExample letter by this person. Write in this voice:\n{said}' if letter else ''
+        raw = model.ask(LETTER_PROMPT, base + example, LETTER_SCHEMA, 6000)
+        paragraphs = [[line(s) for s in para if s['text'].strip()] for para in raw['paragraphs']]
+    # An invented id proves nothing, so it goes; the sentence then has to stand on its real sources.
+    for l in (l for para in paragraphs for l in para):
+        l['sources'] = [i for i in l['sources'] if i in known or i in said_by or i in {q['id'] for q in wanted}]
     contact = ' '.join(raw['contact'].split())
     draft['letter'] = {'contact': contact if contact and len(contact) < 60 and squash(contact) in ad else '',
-                       'paragraphs': [p for p in ([line(s) for s in para if s['text'].strip()] for para in raw['paragraphs']) if p]}
+                       'paragraphs': [p for p in paragraphs if p]}
     return draft
 
 
@@ -424,6 +498,16 @@ def code_check(line, evidence, names, allowed=''):
     return ''
 
 
+def ad_support(line, evidence, names, ad):
+    """Ad sentences that back names (Matomo, AI) a line about the job uses without quoting them. Only for lines that cite no CV fact."""
+    out = []
+    sentences = [' '.join(x.split())[:400] for x in re.split(r'(?<=[.!?])\s+|\n', ad) if x.strip()]
+    for w in re.findall(r"[^\W_][\w+#]*", line):
+        if w.lower() in names and w.lower() not in _tokens(' '.join(evidence + out)):
+            out += [x for x in sentences if w.lower() in _tokens(x)][:1]
+    return out
+
+
 AUDIT_SCHEMA = _obj(verdicts=_arr(_obj(id=STR, verdict={'type': 'string', 'enum': ['supported', 'overstated', 'unsupported']}, problem=STR)))
 AUDIT_PROMPT = """You check job application lines for honesty. You get lines, each with the only evidence allowed for it.
 Rewording, reordering, shortening and combining the evidence is fine. Judge meaning, not wording.
@@ -479,6 +563,8 @@ def review(checker, draft, profile, job, letter, only=None):
         if l['state'] != 'new' or (only is not None and l['id'] not in only):
             continue
         evidence, problem = evidence_for(area, l, known, quotes)
+        if area == 'letter' and all(i in quotes for i in l['sources']):
+            evidence += [('job ad', s) for s in ad_support(l['text'], [t for _, t in evidence], names, job['ad'])]
         problem = problem or code_check(l['text'], [t for _, t in evidence], names, allowed if area == 'letter' else '')
         if problem:
             bad[l['id']] = problem

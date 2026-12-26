@@ -55,12 +55,12 @@
       $('[data-cancel]', card).onclick = () => { form.hidden = true; };
       form.onsubmit = e => { e.preventDefault(); send({text: form.text.value}); };
       $('[data-forget]', card).onclick = async () => {
-        if (!confirm(kind === 'cv' ? 'Delete your CV? Finished applications stay.' : 'Delete the example letter?')) return;
+        if (!confirm(kind === 'cv' ? 'Delete your CV? Finished applications stay.' : 'Delete the letter template?')) return;
         try { await call('/forget', {what: kind}); await refresh(); } catch (e) { say(e.message); }
       };
     });
     $('#app-forget').onclick = async () => {
-      if (!confirm('Delete your CV, example letter and every application here? This cannot be undone.')) return;
+      if (!confirm('Delete your CV, letter template and every application here? This cannot be undone.')) return;
       try { await call('/forget', {what: 'all'}); await refresh(); say('Everything in this section was deleted.', true); } catch (e) { say(e.message); }
     };
 
@@ -229,14 +229,14 @@
       }
       const quotes = Object.fromEntries(d.requirements.map(q => [q.id, q])), ads = [...new Set([...l.sources, ...l.covers])].filter(i => quotes[i]);
       const own = l.sources.filter(i => record.facts[i]), edit = el('textarea', {value: l.text, 'aria-label': 'Edit this line'}), inLetter = letter.includes(l);
-      return [el('h2', {textContent: {checked: 'Traced and checked', original: 'Your CV\'s own words', edited: 'Your own wording, not checked'}[l.state]}),
-        own.length ? [el('h3', {textContent: own.some(i => i[0] === 'x') ? 'From your CV and example letter' : 'From your CV'}), ...own.map(i => el('blockquote', {textContent: record.facts[i]}))]
-          : el('p', {className: 'hint', textContent: 'This line makes no factual claim about you.'}),
+      return [el('h2', {textContent: {checked: 'Traced and checked', original: 'Your CV\'s own words', template: 'Word for word from your template', edited: 'Your own wording, not checked'}[l.state]}),
+        own.length ? [el('h3', {textContent: own.some(i => i[0] === 'x') ? 'From your CV and letter template' : 'From your CV'}), ...own.map(i => el('blockquote', {textContent: record.facts[i]}))]
+          : el('p', {className: 'hint', textContent: l.state === 'template' ? 'The AI never changes this part.' : 'This line makes no factual claim about you.'}),
         ads.length ? [el('h3', {textContent: 'What the ad asks'}), ...ads.map(i => el('blockquote', {className: 'ad', textContent: quotes[i].quote}))] : null,
         l.rejected && l.state !== 'edited' ? [el('h3', {textContent: 'First attempt, rejected'}), el('p', {style: 'font-size:13px;margin:0'}, '“' + l.rejected + '”', el('span', {className: 'hint', style: 'display:block', textContent: l.note}))] : null,
         el('h3', {textContent: 'Change it'}), edit,
         el('div', {className: 'row', style: 'margin-top:8px'}, el('button', {type: 'button', className: 'primary', textContent: 'Save', on: () => change('edit', l.id, edit.value)}),
-          own.length && !inLetter && l.state !== 'original' && el('button', {type: 'button', textContent: 'Use CV wording', on: () => change('original', l.id)}),
+          !!own.length && !inLetter && l.state !== 'original' && el('button', {type: 'button', textContent: 'Use CV wording', on: () => change('original', l.id)}),
           el('button', {type: 'button', className: 'ghost danger', textContent: 'Remove', on: () => { change('remove', l.id); }}))].flat();
     }
     function match(d) {
